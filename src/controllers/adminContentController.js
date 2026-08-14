@@ -21,6 +21,8 @@ import { getGeminiUsage as getGeminiUsageFromStore } from '../utils/geminiUsageS
 import { getEaseGPTUsage } from '../utils/easegptUsageStore.js';
 import { getOpenAIUsage } from '../utils/openaiUsageStore.js';
 import { GeminiUsageLog } from '../models/GeminiUsageLog.js';
+import { extractGoogleDriveFileId } from '../utils/driveUtils.js';
+import { normalizeMcqOption } from '../utils/mcqUtils.js';
 import mongoose from 'mongoose';
 
 // Programs (with years and modules count)
@@ -280,7 +282,12 @@ export const listTopics = async (req, res, next) => {
 };
 export const createTopic = async (req, res, next) => {
   try {
-    const topic = await Topic.create({ ...req.body, subject: req.params.subjectId });
+    const payload = { ...req.body, subject: req.params.subjectId };
+    if (payload.driveUrl !== undefined) {
+      const fileId = extractGoogleDriveFileId(payload.driveUrl);
+      payload.driveFileId = fileId;
+    }
+    const topic = await Topic.create(payload);
     const sub = await Subject.findById(req.params.subjectId);
     if (sub) {
       sub.topicIds = sub.topicIds || [];
@@ -294,7 +301,12 @@ export const createTopic = async (req, res, next) => {
 };
 export const updateTopic = async (req, res, next) => {
   try {
-    const topic = await Topic.findByIdAndUpdate(req.params.id, req.body, { new: true });
+    const payload = { ...req.body };
+    if (payload.driveUrl !== undefined) {
+      const fileId = extractGoogleDriveFileId(payload.driveUrl);
+      payload.driveFileId = fileId;
+    }
+    const topic = await Topic.findByIdAndUpdate(req.params.id, payload, { new: true });
     if (!topic) return res.status(404).json({ message: 'Topic not found' });
     res.json(topic);
   } catch (err) {
@@ -353,7 +365,11 @@ export const getMcq = async (req, res, next) => {
 };
 export const createMcq = async (req, res, next) => {
   try {
-    const mcq = await Mcq.create({ ...req.body, topic: req.params.topicId });
+    const payload = { ...req.body, topic: req.params.topicId };
+    if (Array.isArray(payload.options)) {
+      payload.options = payload.options.map(normalizeMcqOption);
+    }
+    const mcq = await Mcq.create(payload);
     res.status(201).json(mcq);
   } catch (err) {
     next(err);
@@ -361,7 +377,11 @@ export const createMcq = async (req, res, next) => {
 };
 export const updateMcq = async (req, res, next) => {
   try {
-    const mcq = await Mcq.findByIdAndUpdate(req.params.mcqId, req.body, { new: true });
+    const payload = { ...req.body };
+    if (Array.isArray(payload.options)) {
+      payload.options = payload.options.map(normalizeMcqOption);
+    }
+    const mcq = await Mcq.findByIdAndUpdate(req.params.mcqId, payload, { new: true });
     if (!mcq) return res.status(404).json({ message: 'MCQ not found' });
     res.json(mcq);
   } catch (err) {

@@ -5,8 +5,8 @@ const mcqSchema = new mongoose.Schema(
   {
     topic: { type: mongoose.Schema.Types.ObjectId, ref: 'Topic', required: true },
     mcqSet: { type: String, trim: true, default: '' },
-    question: { type: String, required: true },
-    options: [{ type: String, required: true }],
+    question: { type: String, default: '' },
+    options: [{ type: mongoose.Schema.Types.Mixed, required: true }],
     correctIndex: { type: Number, required: true },
     explanation: { type: String, default: '' },
     type: { type: String, enum: ['text', 'image', 'guess_until_correct'], default: 'text' },

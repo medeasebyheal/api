@@ -9,6 +9,9 @@ const topicSchema = new mongoose.Schema(
     videoUrl: { type: String, trim: true },
     videoUrls: [{ type: String, trim: true }],
     content: { type: String, default: '' },
+    driveFileId: { type: String, trim: true, default: null },
+    driveUrl: { type: String, trim: true, default: null },
+    noteTitle: { type: String, trim: true, default: '' },
   },
   { timestamps: true }
 );
