@@ -16,6 +16,7 @@ import promoCodeRoutes from './routes/promoCode.js';
 import bookmarksRoutes from './routes/bookmarks.js';
 import analyticsRoutes from './routes/analytics.js';
 import notesRoutes from './routes/notes.js';
+import mcqReportRoutes from './routes/mcqReportRoutes.js';
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -90,7 +91,8 @@ app.use((req, res, next) => {
 // Ensure preflight (OPTIONS) requests are handled by cors as well
 app.options('*', cors(corsOptions));
 app.set('etag', false);
-app.use(express.json());
+app.use(express.json({ limit: '10mb' }));
+app.use(express.urlencoded({ limit: '10mb', extended: true }));
 
 // ── Keepalive / health-check endpoint ───────────────────────────────────
 // Set up a cron job (e.g. cron-job.org) to hit /api/ping every 5 minutes.
@@ -114,6 +116,7 @@ app.use('/api/promo-codes', promoCodeRoutes);
 app.use('/api/bookmarks', bookmarksRoutes);
 app.use('/api/analytics', analyticsRoutes);
 app.use('/api/notes', notesRoutes);
+app.use('/api/mcq-reports', mcqReportRoutes);
 
 app.use((err, req, res, next) => {
   console.error(err);
