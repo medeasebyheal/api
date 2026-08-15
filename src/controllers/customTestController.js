@@ -1,0 +1,386 @@
+import { CustomTest } from '../models/CustomTest.js';
+import { Module } from '../models/Module.js';
+import { Subject } from '../models/Subject.js';
+import { Topic } from '../models/Topic.js';
+import { Mcq } from '../models/Mcq.js';
+import mongoose from 'mongoose';
+import { canAccessModule, canAccessTopic } from '../utils/access.js';
+import { normalizeMcq } from '../utils/mcqUtils.js';
+
+// Fisher-Yates array shuffle
+function shuffleArray(array) {
+  const arr = [...array];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+/**
+ * Get all accessible topics grouped by Module -> Subject for the student
+ */
+export const getAccessibleTopics = async (req, res, next) => {
+  try {
+    const userId = req.user._id;
+    const isUserAdmin = req.user.role === 'admin' || req.user.role === 'superadmin';
+
+    // 1. Fetch all modules
+    const modules = await Module.find().sort({ createdAt: 1 }).select('_id name description year').lean();
+
+    // 2. Filter accessible modules
+    const accessibleModules = [];
+    for (const mod of modules) {
+      const access = isUserAdmin ? { allowed: true } : await canAccessModule(userId, mod._id);
+      if (access.allowed) {
+        accessibleModules.push(mod);
+      }
+    }
+
+    if (accessibleModules.length === 0) {
+      return res.json([]);
+    }
+
+    const moduleIds = accessibleModules.map((m) => m._id);
+
+    // 3. Fetch subjects under accessible modules
+    const subjects = await Subject.find({ module: { $in: moduleIds } })
+      .sort({ createdAt: 1 })
+      .select('_id name module')
+      .lean();
+
+    const subjectIds = subjects.map((s) => s._id);
+
+    // 4. Fetch topics under these subjects
+    const topics = await Topic.find({ subject: { $in: subjectIds } })
+      .sort({ createdAt: 1 })
+      .select('_id name subject')
+      .lean();
+
+    const topicIds = topics.map((t) => t._id);
+
+    // 5. Count available non-deleted MCQs per topic via aggregation
+    const mcqCounts = await Mcq.aggregate([
+      { $match: { topic: { $in: topicIds }, isDeleted: { $ne: true } } },
+      { $group: { _id: '$topic', count: { $sum: 1 } } },
+    ]);
+
+    const countMap = {};
+    mcqCounts.forEach((item) => {
+      countMap[String(item._id)] = item.count;
+    });
+
+    // 6. Build hierarchical structure
+    const topicsBySubject = {};
+    topics.forEach((t) => {
+      const availableMcqs = countMap[String(t._id)] || 0;
+      if (availableMcqs > 0) {
+        const sId = String(t.subject);
+        if (!topicsBySubject[sId]) topicsBySubject[sId] = [];
+        topicsBySubject[sId].push({
+          _id: t._id,
+          name: t.name,
+          availableMcqs,
+        });
+      }
+    });
+
+    const subjectsByModule = {};
+    subjects.forEach((s) => {
+      const sId = String(s._id);
+      const sTopics = topicsBySubject[sId] || [];
+      if (sTopics.length > 0) {
+        const mId = String(s.module);
+        if (!subjectsByModule[mId]) subjectsByModule[mId] = [];
+        subjectsByModule[mId].push({
+          _id: s._id,
+          name: s.name,
+          topics: sTopics,
+        });
+      }
+    });
+
+    const tree = accessibleModules
+      .map((m) => {
+        const mId = String(m._id);
+        const mSubjects = subjectsByModule[mId] || [];
+        if (mSubjects.length === 0) return null;
+        return {
+          _id: m._id,
+          name: m.name,
+          subjects: mSubjects,
+        };
+      })
+      .filter(Boolean);
+
+    res.json(tree);
+  } catch (err) {
+    next(err);
+  }
+};
+
+/**
+ * Generate a randomized Custom Grand Test
+ */
+export const generateCustomTest = async (req, res, next) => {
+  try {
+    const userId = req.user._id;
+    const isUserAdmin = req.user.role === 'admin' || req.user.role === 'superadmin';
+    const { title, requestedCount, distributionMode, selectedTopics } = req.body;
+
+    if (!requestedCount || requestedCount <= 0) {
+      return res.status(400).json({ message: 'Valid total MCQ count is required' });
+    }
+    if (!Array.isArray(selectedTopics) || selectedTopics.length === 0) {
+      return res.status(400).json({ message: 'At least one topic must be selected' });
+    }
+    const mode = distributionMode === 'custom' ? 'custom' : 'equal';
+
+    // 1. Verify student access to every selected topic
+    for (const item of selectedTopics) {
+      const topicId = item.topicId || item._id;
+      if (!topicId) {
+        return res.status(400).json({ message: 'Invalid topic selection' });
+      }
+
+      if (!isUserAdmin) {
+        const access = await canAccessTopic(userId, topicId);
+        if (!access.allowed) {
+          return res.status(403).json({ message: `Access denied to one or more selected topics` });
+        }
+      }
+    }
+
+    // 2. Fetch actual available MCQ counts from DB for each requested topic
+    const topicObjIds = selectedTopics.map((t) => new mongoose.Types.ObjectId(t.topicId || t._id));
+
+    const mcqCounts = await Mcq.aggregate([
+      { $match: { topic: { $in: topicObjIds }, isDeleted: { $ne: true } } },
+      { $group: { _id: '$topic', count: { $sum: 1 } } },
+    ]);
+
+    const availabilityMap = {};
+    mcqCounts.forEach((item) => {
+      availabilityMap[String(item._id)] = item.count;
+    });
+
+    const totalAvailableAcrossSelected = Object.values(availabilityMap).reduce((a, b) => a + b, 0);
+
+    if (totalAvailableAcrossSelected === 0) {
+      return res.status(400).json({ message: 'No available MCQs found in the selected topics' });
+    }
+
+    const targetTotal = Math.min(requestedCount, totalAvailableAcrossSelected);
+
+    // 3. Compute per-topic MCQ allocations
+    const topicAllocations = {};
+
+    if (mode === 'equal') {
+      const numTopics = selectedTopics.length;
+      let basePerTopic = Math.floor(targetTotal / numTopics);
+      let allocatedSum = 0;
+
+      selectedTopics.forEach((item) => {
+        const tId = String(item.topicId || item._id);
+        const avail = availabilityMap[tId] || 0;
+        const count = Math.min(basePerTopic, avail);
+        topicAllocations[tId] = count;
+        allocatedSum += count;
+      });
+
+      // Distribute remaining count fairly to topics with extra capacity
+      let remainingToDistribute = targetTotal - allocatedSum;
+      let iterations = 0;
+      while (remainingToDistribute > 0 && iterations < 50) {
+        let addedThisRound = false;
+        for (const item of selectedTopics) {
+          if (remainingToDistribute <= 0) break;
+          const tId = String(item.topicId || item._id);
+          const avail = availabilityMap[tId] || 0;
+          if (topicAllocations[tId] < avail) {
+            topicAllocations[tId] += 1;
+            remainingToDistribute -= 1;
+            addedThisRound = true;
+          }
+        }
+        if (!addedThisRound) break;
+        iterations++;
+      }
+    } else {
+      // Custom mode: validate user provided custom counts per topic
+      let customSum = 0;
+      for (const item of selectedTopics) {
+        const tId = String(item.topicId || item._id);
+        const avail = availabilityMap[tId] || 0;
+        const reqCnt = Number(item.requestedCount || 0);
+
+        if (reqCnt < 0) {
+          return res.status(400).json({ message: 'Topic MCQ count cannot be negative' });
+        }
+        if (reqCnt > avail) {
+          return res.status(400).json({ message: `MCQ count for a topic exceeds its available limit (${avail})` });
+        }
+        topicAllocations[tId] = reqCnt;
+        customSum += reqCnt;
+      }
+
+      if (customSum !== requestedCount) {
+        return res.status(400).json({ message: `Custom topic distribution sum (${customSum}) does not match requested total (${requestedCount})` });
+      }
+    }
+
+    // 4. Sample random MCQs from each topic
+    let combinedMcqs = [];
+    const topicDistributionRecords = [];
+
+    for (const item of selectedTopics) {
+      const tId = String(item.topicId || item._id);
+      const count = topicAllocations[tId] || 0;
+
+      if (count > 0) {
+        topicDistributionRecords.push({
+          topic: new mongoose.Types.ObjectId(tId),
+          count,
+        });
+
+        const sampled = await Mcq.aggregate([
+          { $match: { topic: new mongoose.Types.ObjectId(tId), isDeleted: { $ne: true } } },
+          { $sample: { size: count } },
+        ]);
+
+        combinedMcqs.push(...sampled);
+      }
+    }
+
+    // Deduplicate MCQs by _id
+    const uniqueMcqMap = new Map();
+    combinedMcqs.forEach((m) => {
+      uniqueMcqMap.set(String(m._id), m);
+    });
+
+    let finalMcqList = Array.from(uniqueMcqMap.values());
+
+    // 5. Shuffle final combined list so questions from the same topic are not grouped together
+    finalMcqList = shuffleArray(finalMcqList);
+
+    // 6. Save CustomTest document in DB
+    const customTest = await CustomTest.create({
+      student: userId,
+      title: title?.trim() || `Grand Test - ${finalMcqList.length} MCQs`,
+      distributionMode: mode,
+      requestedCount: targetTotal,
+      topicDistribution: topicDistributionRecords,
+      mcqs: finalMcqList.map((m) => m._id),
+      status: 'in_progress',
+      startedAt: new Date(),
+    });
+
+    // Populate MCQs for response
+    const normalizedMcqs = finalMcqList.map((m) => normalizeMcq(m));
+
+    res.status(201).json({
+      _id: customTest._id,
+      title: customTest.title,
+      distributionMode: customTest.distributionMode,
+      requestedCount: customTest.requestedCount,
+      mcqs: normalizedMcqs,
+      status: customTest.status,
+      startedAt: customTest.startedAt,
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+/**
+ * Get a generated Custom Test session by ID
+ */
+export const getCustomTest = async (req, res, next) => {
+  try {
+    const { testId } = req.params;
+    const userId = req.user._id;
+
+    const test = await CustomTest.findOne({ _id: testId, student: userId })
+      .populate({
+        path: 'mcqs',
+        populate: { path: 'topic', select: 'name' },
+      })
+      .lean();
+
+    if (!test) {
+      return res.status(404).json({ message: 'Custom test session not found' });
+    }
+
+    // Normalize MCQs
+    const normalizedMcqs = (test.mcqs || []).map((m) => normalizeMcq(m));
+
+    res.json({
+      ...test,
+      mcqs: normalizedMcqs,
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+/**
+ * Submit answers for a Custom Test session
+ */
+export const submitCustomTest = async (req, res, next) => {
+  try {
+    const { testId } = req.params;
+    const userId = req.user._id;
+    const { answers } = req.body; // { mcqId: selectedIndex }
+
+    const test = await CustomTest.findOne({ _id: testId, student: userId }).populate('mcqs').exec();
+
+    if (!test) {
+      return res.status(404).json({ message: 'Custom test session not found' });
+    }
+
+    if (test.status === 'completed') {
+      return res.status(400).json({ message: 'Test session has already been completed' });
+    }
+
+    const submittedAnswersMap = answers || {};
+    let correctCount = 0;
+    const mcqResults = [];
+
+    (test.mcqs || []).forEach((mcq) => {
+      const mcqIdStr = String(mcq._id);
+      const selectedIndex = submittedAnswersMap[mcqIdStr] !== undefined ? Number(submittedAnswersMap[mcqIdStr]) : -1;
+      const isCorrect = selectedIndex === mcq.correctIndex;
+
+      if (isCorrect) correctCount++;
+
+      mcqResults.push({
+        mcqId: mcq._id,
+        question: mcq.question,
+        imageUrl: mcq.imageUrl,
+        options: mcq.options,
+        correctIndex: mcq.correctIndex,
+        selectedIndex,
+        isCorrect,
+        explanation: mcq.explanation,
+      });
+    });
+
+    test.status = 'completed';
+    test.answers = submittedAnswersMap;
+    test.score = correctCount;
+    test.completedAt = new Date();
+    await test.save();
+
+    res.json({
+      testId: test._id,
+      title: test.title,
+      totalQuestions: test.mcqs.length,
+      score: correctCount,
+      percentage: Math.round((correctCount / (test.mcqs.length || 1)) * 100),
+      completedAt: test.completedAt,
+      mcqResults,
+    });
+  } catch (err) {
+    next(err);
+  }
+};

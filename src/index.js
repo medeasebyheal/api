@@ -17,6 +17,7 @@ import bookmarksRoutes from './routes/bookmarks.js';
 import analyticsRoutes from './routes/analytics.js';
 import notesRoutes from './routes/notes.js';
 import mcqReportRoutes from './routes/mcqReportRoutes.js';
+import customTestRoutes from './routes/customTestRoutes.js';
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -117,6 +118,7 @@ app.use('/api/bookmarks', bookmarksRoutes);
 app.use('/api/analytics', analyticsRoutes);
 app.use('/api/notes', notesRoutes);
 app.use('/api/mcq-reports', mcqReportRoutes);
+app.use('/api/custom-tests', customTestRoutes);
 
 app.use((err, req, res, next) => {
   console.error(err);
