@@ -42,12 +42,12 @@ export function recordOpenAIUsage(usageMetadata, meta = {}) {
           meta: meta || {},
         }).catch((err) => {
           // eslint-disable-next-line no-console
-          console.warn('[OpenAIUsageLog] failed to write log', err && err.message ? err.message : err);
+
         });
       }
     } catch (err) {
       // eslint-disable-next-line no-console
-      console.warn('[OpenAIUsageLog] import failed', err && err.message ? err.message : err);
+
     }
   })();
 }

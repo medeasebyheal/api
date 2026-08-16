@@ -73,15 +73,24 @@ STYLE
 /*                               CONTEXT BUILDER                              */
 /* -------------------------------------------------------------------------- */
 
+function getOptText(opt) {
+  if (!opt) return '';
+  if (typeof opt === 'string') return opt.trim();
+  if (typeof opt === 'object') {
+    return (opt.text || opt.imageUrl || JSON.stringify(opt)).trim();
+  }
+  return String(opt).trim();
+}
+
 function buildContextBlock(context) {
   if (!context || typeof context !== 'object') return '';
 
-  const q = (context.question || '').trim();
+  const q = (typeof context.question === 'string' ? context.question : JSON.stringify(context.question || '')).trim();
   const opts = Array.isArray(context.options) ? context.options : [];
   const correctIdx = context.correctIndex ?? 0;
   const selectedIdx = context.selectedIndex ?? -1;
-  const explanation = context.explanation || '';
-  const imgDesc = (context.imageDescription || '').trim();
+  const explanation = (typeof context.explanation === 'string' ? context.explanation : '').trim();
+  const imgDesc = (typeof context.imageDescription === 'string' ? context.imageDescription : '').trim();
 
   const correctOpt = opts[correctIdx];
   const selectedOpt =
@@ -97,17 +106,17 @@ function buildContextBlock(context) {
   if (opts.length) {
     parts.push(
       `Options: ${opts
-        .map((o, i) => `${String.fromCharCode(65 + i)}. ${o}`)
+        .map((o, i) => `${String.fromCharCode(65 + i)}. ${getOptText(o)}`)
         .join(' | ')}`
     );
   }
 
   parts.push(
-    `Correct answer: ${correctIdx} (${(correctOpt || '').slice(0, 200)})`
+    `Correct answer: ${correctIdx} (${getOptText(correctOpt).slice(0, 200)})`
   );
 
   parts.push(
-    `Student selected: ${selectedIdx} (${(selectedOpt || '').slice(0, 200)})`
+    `Student selected: ${selectedIdx} (${getOptText(selectedOpt).slice(0, 200)})`
   );
 
   if (explanation)
@@ -307,7 +316,7 @@ function buildOspeContextBlock(context = {}) {
   if (context.options?.length) {
     lines.push(
       `Options: ${context.options
-        .map((o, i) => `${String.fromCharCode(65 + i)}. ${o}`)
+        .map((o, i) => `${String.fromCharCode(65 + i)}. ${getOptText(o)}`)
         .join(' | ')}`
     );
   }

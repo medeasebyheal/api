@@ -54,7 +54,7 @@ export const verifyOtp = async (req, res, next) => {
   try {
     const { email, otp, name, password, contact, university, college } = req.body;
     // validate required 
-   
+
     const existing = await User.findOne({ email });
     if (existing) {
       return res.status(400).json({ message: 'Email already registered' });
@@ -102,7 +102,7 @@ export const verifyOtp = async (req, res, next) => {
       }
     } catch (err) {
       // do not block registration on failures here
-      console.warn('free-trial assignment failed', err?.message || err);
+
     }
     await OtpVerification.deleteOne({ _id: record._id });
     await sendRegistrationConfirmation(email, name).catch(() => { });
@@ -147,15 +147,15 @@ export const login = async (req, res, next) => {
         const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
         await OtpVerification.deleteMany({ email });
         await OtpVerification.create({ email, otp, expiresAt });
-        await sendOtpVerification(email, otp, user.name).catch(() => {});
-        
+        await sendOtpVerification(email, otp, user.name).catch(() => { });
+
         return res.json({
           require2FA: true,
           email,
           message: 'New device detected. Verification code sent to your email.'
         });
       }
-      
+
       // Update lastUsedAt for the trusted device
       await User.updateOne(
         { _id: user._id, 'trustedDevices.deviceId': deviceId },
@@ -174,11 +174,11 @@ export const login = async (req, res, next) => {
       ip: req.ip,
       deviceId: deviceId || 'unknown'
     });
-    
+
     const token = signToken(user._id, session._id);
     const packages = await UserPackage.find({ user: user._id, status: 'active' }).populate('package').lean();
     const u = await User.findById(user._id).select('-password').lean();
-    
+
     res.json({
       token,
       user: { ...u, packages },
@@ -206,12 +206,12 @@ export const verifyLogin2FA = async (req, res, next) => {
 
     // Add device to trustedDevices
     await User.findByIdAndUpdate(user._id, {
-      $push: { 
-        trustedDevices: { 
-          deviceId, 
-          name: deviceName || 'Unknown Device', 
-          lastUsedAt: new Date() 
-        } 
+      $push: {
+        trustedDevices: {
+          deviceId,
+          name: deviceName || 'Unknown Device',
+          lastUsedAt: new Date()
+        }
       }
     });
 
@@ -268,7 +268,7 @@ export const forgotPassword = async (req, res, next) => {
     const expiresAt = new Date(Date.now() + (Number(process.env.PASSWORD_RESET_EXPIRES_MINUTES || 60) * 60 * 1000));
     await PasswordResetToken.create({ user: user._id, tokenHash, expiresAt });
     const sendResult = await sendPasswordResetEmail(user.email, token, user.name).catch((err) => {
-      console.warn('sendPasswordResetEmail failed', err);
+
       return { sent: false, error: err?.message || 'send failed' };
     });
     res.json({ message: 'If this email exists, a password reset link has been sent', sent: Boolean(sendResult?.sent) });
@@ -452,7 +452,7 @@ export const removeTrustedDevice = async (req, res, next) => {
     });
     // Also invalidate any sessions for this device
     await Session.updateMany({ user: req.user._id, deviceId }, { valid: false });
-    
+
     res.json({ message: 'Device removed successfully' });
   } catch (err) {
     next(err);

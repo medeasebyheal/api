@@ -121,14 +121,14 @@ app.use('/api/mcq-reports', mcqReportRoutes);
 app.use('/api/custom-tests', customTestRoutes);
 
 app.use((err, req, res, next) => {
-  console.error(err);
+
   res.status(err.status || 500).json({ message: err.message || 'Server error' });
 });
 
 // Only listen when not on Vercel (serverless handles requests via api/index.js)
 if (process.env.VERCEL !== '1') {
   app.listen(PORT, () => {
-    console.log(`Server running on port ${PORT}`);
+
   });
 }
 

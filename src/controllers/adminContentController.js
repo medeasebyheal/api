@@ -412,7 +412,7 @@ export const parseBulkMcqsPreview = async (req, res, next) => {
       }
       throw err;
     }
-    console.log(`[Bulk MCQ preview] Parser: ${source || 'unknown'}, MCQs: ${mcqs?.length ?? 0}, Errors: ${errors?.length ?? 0}${usage ? `, Tokens: ${usage.totalTokenCount ?? '?'}` : ''}`);
+
     res.json({ mcqs, errors, partialBlockIndices: partialBlockIndices || [], source: source || null, usage: usage || null });
   } catch (err) {
     next(err);
@@ -445,7 +445,7 @@ export const bulkCreateMcqs = async (req, res, next) => {
         throw err;
       }
     }
-    console.log(`[Bulk MCQ import] Parser: ${source || 'unknown'}, Creating ${mcqs?.length ?? 0} MCQs${usage ? `, Tokens: ${usage.totalTokenCount ?? '?'}` : ''}`);
+
     const docsToInsert = mcqs.map((m) => ({
       topic: req.params.topicId,
       mcqSet: req.body.mcqSet || '',
@@ -484,7 +484,7 @@ export const deleteMcqSet = async (req, res, next) => {
     const { topicId } = req.params;
     const { setName } = req.query;
     if (!setName) return res.status(400).json({ message: 'setName query param required' });
-    
+
     const result = await Mcq.updateMany(
       { topic: topicId, mcqSet: setName, deleted: { $ne: true } },
       { $set: { deleted: true, deletedAt: new Date() } }
@@ -700,7 +700,7 @@ export const copyModuleOspes = async (req, res, next) => {
   try {
     const { sourceModuleId, ospeIds } = req.body;
     if (!sourceModuleId) return res.status(400).json({ message: 'sourceModuleId is required' });
-    
+
     const query = { module: sourceModuleId, deleted: { $ne: true } };
     if (ospeIds && Array.isArray(ospeIds) && ospeIds.length > 0) {
       query._id = { $in: ospeIds };
@@ -708,7 +708,7 @@ export const copyModuleOspes = async (req, res, next) => {
 
     const sourceOspes = await Ospe.find(query).lean();
     if (!sourceOspes.length) return res.status(404).json({ message: 'No OSPEs found in source module' });
-    
+
     const docsToInsert = sourceOspes.map((ospe) => {
       const { _id, createdAt, updatedAt, ...rest } = ospe;
       return { ...rest, module: req.params.moduleId };
@@ -1005,7 +1005,7 @@ export const bulkCreateProffJsmuPaperMcqs = async (req, res, next) => {
       }
       throw err;
     }
-    console.log(`[Bulk Proff JSMU MCQ import] Parser: ${source || 'unknown'}, Creating ${mcqs?.length ?? 0} MCQs${usage ? `, Tokens: ${usage.totalTokenCount ?? '?'}` : ''}`);
+
     const docsToInsert = mcqs.map((m) => ({
       university: 'jsmu',
       proffYear: req.params.yearId,
@@ -1179,7 +1179,7 @@ export const bulkCreateProffOtherSubjectMcqs = async (req, res, next) => {
       }
       throw err;
     }
-    console.log(`[Bulk Proff Other MCQ import] Parser: ${source || 'unknown'}, Creating ${mcqs?.length ?? 0} MCQs${usage ? `, Tokens: ${usage.totalTokenCount ?? '?'}` : ''}`);
+
     const docsToInsert = mcqs.map((m) => ({
       university: 'other',
       proffYear: req.params.yearId,

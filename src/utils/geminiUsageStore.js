@@ -50,12 +50,12 @@ export function recordGeminiUsage(keyIndex, usageMetadata, meta = {}) {
         }).catch((err) => {
           // Don't throw — just log and continue
           // eslint-disable-next-line no-console
-          console.warn('[GeminiUsageLog] failed to write log', err && err.message ? err.message : err);
+
         });
       }
     } catch (err) {
       // eslint-disable-next-line no-console
-      console.warn('[GeminiUsageLog] import failed', err && err.message ? err.message : err);
+
     }
   })();
 }
