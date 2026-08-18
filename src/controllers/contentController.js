@@ -8,6 +8,7 @@ import { OneShotLecture } from '../models/OneShotLecture.js';
 import { Ospe } from '../models/Ospe.js';
 import { User } from '../models/User.js';
 import { ProffStructure } from '../models/ProffStructure.js';
+import { Mcq } from '../models/Mcq.js';
 import { canAccessTopic, canAccessTopicWithFreeTrial, canAccessModule } from '../utils/access.js';
 
 export const listProff = async (req, res, next) => {
@@ -200,6 +201,8 @@ export const getTopic = async (req, res, next) => {
       }
     }
 
+    const mcqCount = await Mcq.countDocuments({ topic: topic._id });
+
     const response = {
       topic: {
         _id: topic._id,
@@ -209,6 +212,7 @@ export const getTopic = async (req, res, next) => {
         videoUrls: topic.videoUrls,
         content: hasAccess ? topic.content : undefined,
         subject: topic.subject,
+        mcqCount,
       },
       hasAccess,
       usedFreeTrial,
