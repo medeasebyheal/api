@@ -9,6 +9,7 @@ import { Ospe } from '../models/Ospe.js';
 import { User } from '../models/User.js';
 import { ProffStructure } from '../models/ProffStructure.js';
 import { Mcq } from '../models/Mcq.js';
+import { CompletedTopic } from '../models/CompletedTopic.js';
 import mongoose from 'mongoose';
 import { canAccessTopic, canAccessTopicWithFreeTrial, canAccessModule } from '../utils/access.js';
 
@@ -342,6 +343,58 @@ export const listModuleOspesPublic = async (req, res, next) => {
       .lean();
 
     res.json(ospes);
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const getSubjectCompletedTopics = async (req, res, next) => {
+  try {
+    if (!req.user) return res.json([]);
+    const records = await CompletedTopic.find({
+      user: req.user._id,
+      subject: req.params.subjectId,
+    })
+      .select('topic')
+      .lean();
+
+    const topicIds = records.map((r) => String(r.topic));
+    res.json(topicIds);
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const toggleTopicCompletion = async (req, res, next) => {
+  try {
+    if (!req.user) return res.status(401).json({ message: 'Authentication required' });
+    const { topicId } = req.params;
+    const { subjectId } = req.body;
+
+    const existing = await CompletedTopic.findOne({ user: req.user._id, topic: topicId });
+
+    if (existing) {
+      await CompletedTopic.deleteOne({ _id: existing._id });
+      return res.json({ completed: false, topicId });
+    }
+
+    let sId = subjectId;
+    if (!sId) {
+      const topicDoc = await Topic.findById(topicId).select('subject').lean();
+      sId = topicDoc?.subject;
+    }
+
+    if (!sId) {
+      return res.status(400).json({ message: 'Subject ID is required' });
+    }
+
+    await CompletedTopic.create({
+      user: req.user._id,
+      subject: sId,
+      topic: topicId,
+    });
+
+    res.json({ completed: true, topicId });
   } catch (err) {
     next(err);
   }

@@ -19,6 +19,8 @@ import {
   listModuleOspesPublic,
   checkTopicAccess,
   checkModuleAccess,
+  getSubjectCompletedTopics,
+  toggleTopicCompletion,
 } from '../controllers/contentController.js';
 
 const router = Router();
@@ -47,6 +49,8 @@ router.get('/subjects/:subjectId', getSubject);
 router.get('/subjects/:subjectId/topics', listTopics);
 router.get('/subjects/:subjectId/one-shot-lectures', listSubjectOneShotLectures);
 router.get('/subjects/:subjectId/resources', listSubjectResources);
+router.get('/subjects/:subjectId/completed-topics', auth, getSubjectCompletedTopics);
+router.post('/topics/:topicId/toggle-complete', auth, toggleTopicCompletion);
 router.get('/topics/:id', optionalAuth, getTopic);
 router.get('/topics/:topicId/resources', listTopicResources);
 router.get('/modules/:moduleId/ospes', listModuleOspesPublic);
