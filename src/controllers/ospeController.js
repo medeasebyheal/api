@@ -28,6 +28,7 @@ export const listByModule = async (req, res, next) => {
     }
 
     const ospes = await Ospe.find({ module: req.params.moduleId })
+      .select('name thumbnailUrl type module createdAt updatedAt stations.imageUrl stations._id questions._id')
       .sort({ createdAt: 1 })
       .lean();
 

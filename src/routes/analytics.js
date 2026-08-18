@@ -17,10 +17,13 @@ router.post('/track-visit', async (req, res, next) => {
       return res.status(400).json({ message: 'Invalid contentType' });
     }
 
-    await ContentVisit.create({
+    // Fire-and-forget analytics write to return response in milliseconds
+    ContentVisit.create({
       user: req.user._id,
       contentType,
       contentId,
+    }).catch((err) => {
+      console.error('Failed to log content visit:', err);
     });
 
     res.status(201).json({ success: true });

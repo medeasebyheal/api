@@ -10,7 +10,18 @@ export const auth = async (req, res, next) => {
       return res.status(401).json({ message: 'Authentication required' });
     }
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    const user = await User.findById(decoded.userId).select('-password');
+
+    // Ensure session is valid (single-device enforcement for students)
+    if (!decoded.sid) {
+      return res.status(401).json({ message: 'Session identifier missing' });
+    }
+
+    // Fetch user and session in parallel using lean queries
+    const [user, session] = await Promise.all([
+      User.findById(decoded.userId).select('-password').lean(),
+      Session.findById(decoded.sid).lean().catch(() => null)
+    ]);
+
     if (!user) {
       return res.status(401).json({ message: 'User not found' });
     }
@@ -18,11 +29,6 @@ export const auth = async (req, res, next) => {
       return res.status(401).json({ message: 'Account blocked' });
     }
 
-    // Ensure session is valid (single-device enforcement for students)
-    if (!decoded.sid) {
-      return res.status(401).json({ message: 'Session identifier missing' });
-    }
-    const session = await Session.findById(decoded.sid).catch(() => null);
     if (!session || !session.valid || String(session.user) !== String(decoded.userId)) {
       return res.status(401).json({ message: 'Session invalid' });
     }
@@ -31,8 +37,7 @@ export const auth = async (req, res, next) => {
     const now = Date.now();
     const lastSeen = session.lastSeen ? new Date(session.lastSeen).getTime() : 0;
     if (now - lastSeen > LAST_SEEN_THROTTLE_MS) {
-      session.lastSeen = new Date(now);
-      session.save().catch(() => {});  // fire-and-forget, don't await
+      Session.updateOne({ _id: session._id }, { lastSeen: new Date(now) }).catch(() => {});  // fire-and-forget, don't await
     }
     req.user = user;
     req.session = session;

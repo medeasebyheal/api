@@ -10,6 +10,7 @@ const subjectResourceSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+subjectResourceSchema.index({ subject: 1 });
 softDelete(subjectResourceSchema);
 
 export const SubjectResource = mongoose.model('SubjectResource', subjectResourceSchema);

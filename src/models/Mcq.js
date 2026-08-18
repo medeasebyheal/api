@@ -18,5 +18,6 @@ const mcqSchema = new mongoose.Schema(
 softDelete(mcqSchema);
 
 mcqSchema.index({ topic: 1, mcqSet: 1 });
+mcqSchema.index({ topic: 1 });
 
 export const Mcq = mongoose.model('Mcq', mcqSchema);

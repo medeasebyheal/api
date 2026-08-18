@@ -44,6 +44,7 @@ const ospeSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+ospeSchema.index({ module: 1 });
 softDelete(ospeSchema);
 
 export const Ospe = mongoose.model('Ospe', ospeSchema);

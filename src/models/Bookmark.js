@@ -11,6 +11,7 @@ const BookmarkSchema = new mongoose.Schema(
 );
 
 BookmarkSchema.index({ user: 1, topic: 1, mcq: 1 }, { unique: true });
+BookmarkSchema.index({ user: 1, topic: 1 });
 
 export const Bookmark = mongoose.models.Bookmark || mongoose.model('Bookmark', BookmarkSchema);
 

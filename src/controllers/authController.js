@@ -141,13 +141,13 @@ export const login = async (req, res, next) => {
 
     // 2FA / Device Recognition Check
     if (user.role === 'student' && deviceId) {
-      const isTrusted = user.trustedDevices.some(d => d.deviceId === deviceId);
+      const isTrusted = (user.trustedDevices || []).some(d => d.deviceId === deviceId);
       if (!isTrusted) {
         const otp = generateOtp(6);
         const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
         await OtpVerification.deleteMany({ email });
         await OtpVerification.create({ email, otp, expiresAt });
-        await sendOtpVerification(email, otp, user.name).catch(() => { });
+        sendOtpVerification(email, otp, user.name).catch(() => { });
 
         return res.json({
           require2FA: true,
@@ -156,32 +156,34 @@ export const login = async (req, res, next) => {
         });
       }
 
-      // Update lastUsedAt for the trusted device
-      await User.updateOne(
+      // Update lastUsedAt for trusted device fire-and-forget
+      User.updateOne(
         { _id: user._id, 'trustedDevices.deviceId': deviceId },
         { $set: { 'trustedDevices.$.lastUsedAt': new Date() } }
-      );
+      ).catch(() => { });
     }
 
-    // For students, invalidate previous sessions (Always one device)
-    if (user.role === 'student') {
-      await Session.updateMany({ user: user._id }, { valid: false }).catch(() => { });
-    }
-
-    const session = await Session.create({
-      user: user._id,
-      userAgent: req.headers['user-agent'] || '',
-      ip: req.ip,
-      deviceId: deviceId || 'unknown'
-    });
+    // Parallelize Session creation, session invalidation, and UserPackage lookup
+    const [session, packages] = await Promise.all([
+      Session.create({
+        user: user._id,
+        userAgent: req.headers['user-agent'] || '',
+        ip: req.ip,
+        deviceId: deviceId || 'unknown'
+      }),
+      UserPackage.find({ user: user._id, status: 'active' }).populate('package').lean(),
+      user.role === 'student'
+        ? Session.updateMany({ user: user._id }, { valid: false }).catch(() => { })
+        : Promise.resolve()
+    ]);
 
     const token = signToken(user._id, session._id);
-    const packages = await UserPackage.find({ user: user._id, status: 'active' }).populate('package').lean();
-    const u = await User.findById(user._id).select('-password').lean();
+    const uObj = user.toObject ? user.toObject() : user;
+    delete uObj.password;
 
     res.json({
       token,
-      user: { ...u, packages },
+      user: { ...uObj, packages },
       expiresIn: process.env.JWT_EXPIRES_IN || '7d',
     });
   } catch (err) {
@@ -196,44 +198,48 @@ export const verifyLogin2FA = async (req, res, next) => {
       return res.status(400).json({ message: 'Email, OTP and deviceId are required' });
     }
 
-    const user = await User.findOne({ email });
+    const [user, record] = await Promise.all([
+      User.findOne({ email }),
+      OtpVerification.findOne({ email, otp })
+    ]);
+
     if (!user) return res.status(404).json({ message: 'User not found' });
 
-    const record = await OtpVerification.findOne({ email, otp });
     if (!record || new Date() > record.expiresAt) {
       return res.status(400).json({ message: 'Invalid or expired verification code' });
     }
 
-    // Add device to trustedDevices
-    await User.findByIdAndUpdate(user._id, {
-      $push: {
-        trustedDevices: {
-          deviceId,
-          name: deviceName || 'Unknown Device',
-          lastUsedAt: new Date()
+    // Fire-and-forget cleanup of OTP record
+    OtpVerification.deleteOne({ _id: record._id }).catch(() => {});
+
+    // Parallelize trustedDevices update, session invalidation, session creation, and user package lookup
+    const [, session, packages] = await Promise.all([
+      User.findByIdAndUpdate(user._id, {
+        $push: {
+          trustedDevices: {
+            deviceId,
+            name: deviceName || 'Unknown Device',
+            lastUsedAt: new Date()
+          }
         }
-      }
-    });
-
-    // Invalidate previous sessions
-    await Session.updateMany({ user: user._id }, { valid: false }).catch(() => { });
-
-    const session = await Session.create({
-      user: user._id,
-      userAgent: req.headers['user-agent'] || '',
-      ip: req.ip,
-      deviceId
-    });
-
-    await OtpVerification.deleteOne({ _id: record._id });
+      }),
+      Session.create({
+        user: user._id,
+        userAgent: req.headers['user-agent'] || '',
+        ip: req.ip,
+        deviceId
+      }),
+      UserPackage.find({ user: user._id, status: 'active' }).populate('package').lean(),
+      Session.updateMany({ user: user._id }, { valid: false }).catch(() => { })
+    ]);
 
     const token = signToken(user._id, session._id);
-    const packages = await UserPackage.find({ user: user._id, status: 'active' }).populate('package').lean();
-    const u = await User.findById(user._id).select('-password').lean();
+    const uObj = user.toObject ? user.toObject() : user;
+    delete uObj.password;
 
     res.json({
       token,
-      user: { ...u, packages },
+      user: { ...uObj, packages },
       expiresIn: process.env.JWT_EXPIRES_IN || '7d',
     });
   } catch (err) {
@@ -245,7 +251,7 @@ export const logout = async (req, res, next) => {
   try {
     const sid = req.session?._id || (req.user && req.user.currentSid);
     if (sid) {
-      await Session.findByIdAndUpdate(sid, { valid: false }).catch(() => { });
+      Session.updateOne({ _id: sid }, { valid: false }).catch(() => { });
     }
     res.json({ message: 'Logged out' });
   } catch (err) {

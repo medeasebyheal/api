@@ -10,6 +10,7 @@ const topicResourceSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+topicResourceSchema.index({ topic: 1 });
 softDelete(topicResourceSchema);
 
 export const TopicResource = mongoose.model('TopicResource', topicResourceSchema);

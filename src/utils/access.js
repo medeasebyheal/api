@@ -61,9 +61,9 @@ async function canAccessModuleByPlan(userId, moduleId) {
   return plan.moduleIds.some((m) => (m._id || m).toString() === moduleId.toString());
 }
 
-export async function canAccessTopic(userId, topicId) {
+export async function canAccessTopic(userId, topicId, topicDoc = null) {
   if (isDev) return { allowed: true };
-  const topic = await Topic.findById(topicId).populate({ path: 'subject', populate: { path: 'module' } }).lean();
+  const topic = topicDoc || await Topic.findById(topicId).populate({ path: 'subject', populate: { path: 'module' } }).lean();
   if (!topic) return { allowed: false, reason: 'Topic not found' };
   const moduleId = topic.subject?.module?._id || topic.subject?.module;
   if (!moduleId) return { allowed: false, reason: 'Topic has no module' };

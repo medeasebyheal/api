@@ -3,6 +3,8 @@ import { Module } from '../models/Module.js';
 import { Subject } from '../models/Subject.js';
 import { Topic } from '../models/Topic.js';
 import { Mcq } from '../models/Mcq.js';
+import { UserPackage } from '../models/UserPackage.js';
+import { User } from '../models/User.js';
 import mongoose from 'mongoose';
 import { canAccessModule, canAccessTopic } from '../utils/access.js';
 import { normalizeMcq } from '../utils/mcqUtils.js';
@@ -28,13 +30,39 @@ export const getAccessibleTopics = async (req, res, next) => {
     // 1. Fetch all modules
     const modules = await Module.find().sort({ createdAt: 1 }).select('_id name description year').lean();
 
-    // 2. Filter accessible modules
-    const accessibleModules = [];
-    for (const mod of modules) {
-      const access = isUserAdmin ? { allowed: true } : await canAccessModule(userId, mod._id);
-      if (access.allowed) {
-        accessibleModules.push(mod);
+    // 2. Filter accessible modules efficiently in 1 batch query instead of N sequential loop queries
+    let accessibleModules = [];
+    if (isUserAdmin) {
+      accessibleModules = modules;
+    } else {
+      const accessibleModuleSet = new Set();
+
+      // Fetch active plan if present
+      if (req.user.activePlanId) {
+        const userDoc = await User.findById(userId).populate({ path: 'activePlanId' }).lean();
+        const plan = userDoc?.activePlanId;
+        if (plan && !plan.isFreeTrial && plan.moduleIds?.length) {
+          plan.moduleIds.forEach((m) => accessibleModuleSet.add(String(m._id || m)));
+        }
       }
+
+      // Fetch active user packages in 1 query
+      const userPackages = await UserPackage.find({ user: userId, status: 'active' }).populate('package').lean();
+      for (const up of userPackages) {
+        const pkg = up.package;
+        if (!pkg) continue;
+        const name = (pkg.name || '').toString();
+        const planKey = pkg.planKey || '';
+        const ptype = (pkg.type || '').toString();
+        const isTrialPkg = /free[-\s]?trial/i.test(name) || /free/i.test(ptype) || String(planKey) === 'free-trial';
+        if (isTrialPkg) continue;
+
+        if (pkg.moduleIds?.length) {
+          pkg.moduleIds.forEach((m) => accessibleModuleSet.add(String(m._id || m)));
+        }
+      }
+
+      accessibleModules = modules.filter((m) => accessibleModuleSet.has(String(m._id)));
     }
 
     if (accessibleModules.length === 0) {
@@ -136,23 +164,44 @@ export const generateCustomTest = async (req, res, next) => {
     }
     const mode = distributionMode === 'custom' ? 'custom' : 'equal';
 
-    // 1. Verify student access to every selected topic
-    for (const item of selectedTopics) {
-      const topicId = item.topicId || item._id;
-      if (!topicId) {
-        return res.status(400).json({ message: 'Invalid topic selection' });
+    const topicObjIds = selectedTopics.map((t) => new mongoose.Types.ObjectId(t.topicId || t._id));
+
+    // 1. Verify student access to selected topics in 1 batch query instead of sequential loop queries
+    if (!isUserAdmin) {
+      const accessibleModuleSet = new Set();
+      if (req.user.activePlanId) {
+        const userDoc = await User.findById(userId).populate({ path: 'activePlanId' }).lean();
+        const plan = userDoc?.activePlanId;
+        if (plan && !plan.isFreeTrial && plan.moduleIds?.length) {
+          plan.moduleIds.forEach((m) => accessibleModuleSet.add(String(m._id || m)));
+        }
+      }
+      const userPackages = await UserPackage.find({ user: userId, status: 'active' }).populate('package').lean();
+      for (const up of userPackages) {
+        const pkg = up.package;
+        if (!pkg) continue;
+        const name = (pkg.name || '').toString();
+        const planKey = pkg.planKey || '';
+        const ptype = (pkg.type || '').toString();
+        const isTrialPkg = /free[-\s]?trial/i.test(name) || /free/i.test(ptype) || String(planKey) === 'free-trial';
+        if (isTrialPkg) continue;
+
+        if (pkg.moduleIds?.length) {
+          pkg.moduleIds.forEach((m) => accessibleModuleSet.add(String(m._id || m)));
+        }
       }
 
-      if (!isUserAdmin) {
-        const access = await canAccessTopic(userId, topicId);
-        if (!access.allowed) {
-          return res.status(403).json({ message: `Access denied to one or more selected topics` });
+      const fetchedTopics = await Topic.find({ _id: { $in: topicObjIds } })
+        .populate({ path: 'subject', select: 'module' })
+        .lean();
+
+      for (const topDoc of fetchedTopics) {
+        const mId = String(topDoc.subject?.module?._id || topDoc.subject?.module || '');
+        if (!mId || !accessibleModuleSet.has(mId)) {
+          return res.status(403).json({ message: `Access denied to topic: ${topDoc.name}` });
         }
       }
     }
-
-    // 2. Fetch actual available MCQ counts from DB for each requested topic
-    const topicObjIds = selectedTopics.map((t) => new mongoose.Types.ObjectId(t.topicId || t._id));
 
     const mcqCounts = await Mcq.aggregate([
       { $match: { topic: { $in: topicObjIds }, isDeleted: { $ne: true } } },
@@ -229,28 +278,30 @@ export const generateCustomTest = async (req, res, next) => {
       }
     }
 
-    // 4. Sample random MCQs from each topic
-    let combinedMcqs = [];
-    const topicDistributionRecords = [];
+    // 4. Sample random MCQs from each topic concurrently via Promise.all
+    const activeAllocatedTopics = selectedTopics
+      .map((item) => {
+        const tId = String(item.topicId || item._id);
+        const count = topicAllocations[tId] || 0;
+        return { tId, count };
+      })
+      .filter((t) => t.count > 0);
 
-    for (const item of selectedTopics) {
-      const tId = String(item.topicId || item._id);
-      const count = topicAllocations[tId] || 0;
+    const topicDistributionRecords = activeAllocatedTopics.map((t) => ({
+      topic: new mongoose.Types.ObjectId(t.tId),
+      count: t.count,
+    }));
 
-      if (count > 0) {
-        topicDistributionRecords.push({
-          topic: new mongoose.Types.ObjectId(tId),
-          count,
-        });
+    const sampledArrays = await Promise.all(
+      activeAllocatedTopics.map((t) =>
+        Mcq.aggregate([
+          { $match: { topic: new mongoose.Types.ObjectId(t.tId), isDeleted: { $ne: true } } },
+          { $sample: { size: t.count } },
+        ])
+      )
+    );
 
-        const sampled = await Mcq.aggregate([
-          { $match: { topic: new mongoose.Types.ObjectId(tId), isDeleted: { $ne: true } } },
-          { $sample: { size: count } },
-        ]);
-
-        combinedMcqs.push(...sampled);
-      }
-    }
+    const combinedMcqs = sampledArrays.flat();
 
     // Deduplicate MCQs by _id
     const uniqueMcqMap = new Map();

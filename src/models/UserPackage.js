@@ -11,4 +11,6 @@ const userPackageSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+userPackageSchema.index({ user: 1, status: 1 });
+
 export const UserPackage = mongoose.model('UserPackage', userPackageSchema);

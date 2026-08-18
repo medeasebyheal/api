@@ -165,7 +165,7 @@ export const getTopic = async (req, res, next) => {
     let canUseFreeTrialForThisTopic = false;
 
     if (req.user) {
-      const withPackage = await canAccessTopic(req.user._id, topic._id);
+      const withPackage = await canAccessTopic(req.user._id, topic._id, topic);
 
       if (withPackage.allowed) {
         hasAccess = true;

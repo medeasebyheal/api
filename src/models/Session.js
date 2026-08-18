@@ -11,5 +11,6 @@ const sessionSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-export const Session = mongoose.model('Session', sessionSchema);
+sessionSchema.index({ user: 1, valid: 1 });
 
+export const Session = mongoose.model('Session', sessionSchema);
