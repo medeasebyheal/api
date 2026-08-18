@@ -9,6 +9,7 @@ import { Ospe } from '../models/Ospe.js';
 import { User } from '../models/User.js';
 import { ProffStructure } from '../models/ProffStructure.js';
 import { Mcq } from '../models/Mcq.js';
+import mongoose from 'mongoose';
 import { canAccessTopic, canAccessTopicWithFreeTrial, canAccessModule } from '../utils/access.js';
 
 export const listProff = async (req, res, next) => {
@@ -291,8 +292,9 @@ export const checkModuleAccess = async (req, res, next) => {
 };
 export const listTopicResources = async (req, res, next) => {
   try {
-    const exists = await Topic.exists({ _id: req.params.topicId });
-    if (!exists) return res.status(404).json({ message: 'Topic not found' });
+    if (!mongoose.Types.ObjectId.isValid(req.params.topicId)) {
+      return res.status(404).json({ message: 'Topic not found' });
+    }
 
     const resources = await TopicResource.find({ topic: req.params.topicId })
       .sort({ createdAt: 1 })
@@ -306,8 +308,9 @@ export const listTopicResources = async (req, res, next) => {
 
 export const listSubjectResources = async (req, res, next) => {
   try {
-    const exists = await Subject.exists({ _id: req.params.subjectId });
-    if (!exists) return res.status(404).json({ message: 'Subject not found' });
+    if (!mongoose.Types.ObjectId.isValid(req.params.subjectId)) {
+      return res.status(404).json({ message: 'Subject not found' });
+    }
 
     const resources = await SubjectResource.find({ subject: req.params.subjectId })
       .sort({ createdAt: 1 })
