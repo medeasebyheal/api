@@ -163,7 +163,12 @@ export const login = async (req, res, next) => {
       ).catch(() => { });
     }
 
-    // Parallelize Session creation, session invalidation, and UserPackage lookup
+    // For students, invalidate previous sessions BEFORE creating new session
+    if (user.role === 'student') {
+      await Session.updateMany({ user: user._id }, { valid: false }).catch(() => { });
+    }
+
+    // Parallelize Session creation and UserPackage lookup
     const [session, packages] = await Promise.all([
       Session.create({
         user: user._id,
@@ -172,9 +177,6 @@ export const login = async (req, res, next) => {
         deviceId: deviceId || 'unknown'
       }),
       UserPackage.find({ user: user._id, status: 'active' }).populate('package').lean(),
-      user.role === 'student'
-        ? Session.updateMany({ user: user._id }, { valid: false }).catch(() => { })
-        : Promise.resolve()
     ]);
 
     const token = signToken(user._id, session._id);
@@ -212,7 +214,10 @@ export const verifyLogin2FA = async (req, res, next) => {
     // Fire-and-forget cleanup of OTP record
     OtpVerification.deleteOne({ _id: record._id }).catch(() => {});
 
-    // Parallelize trustedDevices update, session invalidation, session creation, and user package lookup
+    // Invalidate previous sessions BEFORE creating new session
+    await Session.updateMany({ user: user._id }, { valid: false }).catch(() => { });
+
+    // Parallelize trustedDevices update, session creation, and user package lookup
     const [, session, packages] = await Promise.all([
       User.findByIdAndUpdate(user._id, {
         $push: {
@@ -229,8 +234,7 @@ export const verifyLogin2FA = async (req, res, next) => {
         ip: req.ip,
         deviceId
       }),
-      UserPackage.find({ user: user._id, status: 'active' }).populate('package').lean(),
-      Session.updateMany({ user: user._id }, { valid: false }).catch(() => { })
+      UserPackage.find({ user: user._id, status: 'active' }).populate('package').lean()
     ]);
 
     const token = signToken(user._id, session._id);
