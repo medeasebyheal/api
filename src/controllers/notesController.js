@@ -4,6 +4,7 @@ import { Module } from '../models/Module.js';
 import { TopicResource } from '../models/TopicResource.js';
 import { canAccessTopic, canAccessTopicWithFreeTrial } from '../utils/access.js';
 import { getGoogleDrivePreviewUrl, extractGoogleDriveFileId } from '../utils/driveUtils.js';
+import { generatePresignedViewUrl } from '../config/r2.js';
 
 /**
  * Controller to fetch notes for a specific course and lesson.
@@ -53,7 +54,7 @@ export const getNotes = async (req, res, next) => {
       }
     }
 
-    if (!accessGranted) {
+    if (!accessGranted && req.user.role !== 'admin' && req.user.role !== 'superadmin') {
       return res.status(403).json({
         success: false,
         message: 'Access Denied. You must be enrolled in this course to view notes.',
@@ -64,23 +65,32 @@ export const getNotes = async (req, res, next) => {
     let driveFileId = topic.driveFileId;
     let noteTitle = topic.noteTitle?.trim() || `${topic.name} Notes`;
     let previewUrl = null;
+    let provider = 'external';
 
     // If a specific resource ID was requested, check TopicResource
     if (resourceId) {
       const resource = await TopicResource.findById(resourceId).lean();
       if (resource) {
         noteTitle = resource.title || noteTitle;
-        const extractedId = extractGoogleDriveFileId(resource.url);
-        if (extractedId) {
-          driveFileId = extractedId;
-        } else if (resource.url) {
-          previewUrl = resource.url;
+        if (resource.r2Key || resource.storageProvider === 'r2' || resource.url?.startsWith('pdfs/')) {
+          const key = resource.r2Key || resource.url;
+          previewUrl = await generatePresignedViewUrl({ key, expiresIn: 1800 });
+          provider = 'r2';
+        } else {
+          const extractedId = extractGoogleDriveFileId(resource.url);
+          if (extractedId) {
+            driveFileId = extractedId;
+            provider = 'google_drive';
+          } else if (resource.url) {
+            previewUrl = resource.url;
+          }
         }
       }
     }
 
-    if (!previewUrl && driveFileId) {
+    if (!previewUrl && driveFileId && provider !== 'r2') {
       previewUrl = getGoogleDrivePreviewUrl(driveFileId);
+      provider = 'google_drive';
     }
 
     if (!previewUrl) {
@@ -101,7 +111,7 @@ export const getNotes = async (req, res, next) => {
       lessonTitle: topic.name,
       noteTitle,
       previewUrl,
-      provider: driveFileId ? 'google_drive' : 'external',
+      provider,
     });
   } catch (err) {
     next(err);

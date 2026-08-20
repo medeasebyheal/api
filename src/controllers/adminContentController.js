@@ -7,6 +7,7 @@ import { Mcq } from '../models/Mcq.js';
 import { OneShotLecture } from '../models/OneShotLecture.js';
 import { TopicResource } from '../models/TopicResource.js';
 import { SubjectResource } from '../models/SubjectResource.js';
+import { deleteR2Object } from '../config/r2.js';
 import { Ospe } from '../models/Ospe.js';
 import { ProffStructure } from '../models/ProffStructure.js';
 import { ProffMcq } from '../models/ProffMcq.js';
@@ -588,12 +589,21 @@ export const updateTopicResource = async (req, res, next) => {
 };
 export const deleteTopicResource = async (req, res, next) => {
   try {
-    const resource = await TopicResource.findOneAndUpdate(
-      { _id: req.params.resourceId, topic: req.params.topicId },
-      softDeleteSet,
-      { new: true }
-    );
+    const resource = await TopicResource.findOne({ _id: req.params.resourceId, topic: req.params.topicId });
     if (!resource) return res.status(404).json({ message: 'Topic resource not found' });
+
+    if (resource.r2Key || (resource.storageProvider === 'r2' && resource.url?.startsWith('pdfs/'))) {
+      const key = resource.r2Key || resource.url;
+      try {
+        await deleteR2Object({ key });
+      } catch (r2Err) {
+        console.error('Failed to delete object from Cloudflare R2:', r2Err);
+        return res.status(500).json({ message: 'Failed to delete PDF from Cloudflare R2. Database record preserved.' });
+      }
+    }
+
+    resource.deleted = true;
+    await resource.save();
     res.json({ message: 'Deleted' });
   } catch (err) {
     next(err);
@@ -649,12 +659,21 @@ export const updateSubjectResource = async (req, res, next) => {
 };
 export const deleteSubjectResource = async (req, res, next) => {
   try {
-    const resource = await SubjectResource.findOneAndUpdate(
-      { _id: req.params.resourceId, subject: req.params.subjectId },
-      softDeleteSet,
-      { new: true }
-    );
+    const resource = await SubjectResource.findOne({ _id: req.params.resourceId, subject: req.params.subjectId });
     if (!resource) return res.status(404).json({ message: 'Subject resource not found' });
+
+    if (resource.r2Key || (resource.storageProvider === 'r2' && resource.url?.startsWith('pdfs/'))) {
+      const key = resource.r2Key || resource.url;
+      try {
+        await deleteR2Object({ key });
+      } catch (r2Err) {
+        console.error('Failed to delete object from Cloudflare R2:', r2Err);
+        return res.status(500).json({ message: 'Failed to delete PDF from Cloudflare R2. Database record preserved.' });
+      }
+    }
+
+    resource.deleted = true;
+    await resource.save();
     res.json({ message: 'Deleted' });
   } catch (err) {
     next(err);

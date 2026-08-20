@@ -18,6 +18,8 @@
     "activate-free-trial": "node scripts/activate-free-trial.js"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1114.0",
+    "@aws-sdk/s3-request-presigner": "^3.1114.0",
     "@google/genai": "^1.42.0",
     "bcryptjs": "^2.4.3",
     "cloudinary": "^2.5.1",
