@@ -563,11 +563,13 @@ export const createTopicResource = async (req, res, next) => {
     }
     if (!url) return res.status(400).json({ message: type === 'pdf' ? 'PDF file or url required' : 'url required for link' });
 
+    const isExternal = typeof url === 'string' && (url.startsWith('http://') || url.startsWith('https://'));
     const resource = await TopicResource.create({
       topic: req.params.topicId,
       type,
       title: title.trim(),
       url,
+      storageProvider: isExternal ? 'external' : 'r2',
     });
     res.status(201).json(resource);
   } catch (err) {
@@ -580,7 +582,13 @@ export const updateTopicResource = async (req, res, next) => {
     if (!resource) return res.status(404).json({ message: 'Topic resource not found' });
     const { title, url } = req.body || {};
     if (title != null) resource.title = title.trim();
-    if (url != null) resource.url = url.trim();
+    if (url != null) {
+      resource.url = url.trim();
+      if (url.trim().startsWith('http://') || url.trim().startsWith('https://')) {
+        resource.storageProvider = 'external';
+        resource.r2Key = undefined;
+      }
+    }
     await resource.save();
     res.json(resource);
   } catch (err) {
@@ -633,11 +641,13 @@ export const createSubjectResource = async (req, res, next) => {
     }
     if (!url) return res.status(400).json({ message: type === 'pdf' ? 'PDF file or url required' : 'url required for link' });
 
+    const isExternal = typeof url === 'string' && (url.startsWith('http://') || url.startsWith('https://'));
     const resource = await SubjectResource.create({
       subject: req.params.subjectId,
       type,
       title: title.trim(),
       url,
+      storageProvider: isExternal ? 'external' : 'r2',
     });
     res.status(201).json(resource);
   } catch (err) {
@@ -650,7 +660,13 @@ export const updateSubjectResource = async (req, res, next) => {
     if (!resource) return res.status(404).json({ message: 'Subject resource not found' });
     const { title, url } = req.body || {};
     if (title != null) resource.title = title.trim();
-    if (url != null) resource.url = url.trim();
+    if (url != null) {
+      resource.url = url.trim();
+      if (url.trim().startsWith('http://') || url.trim().startsWith('https://')) {
+        resource.storageProvider = 'external';
+        resource.r2Key = undefined;
+      }
+    }
     await resource.save();
     res.json(resource);
   } catch (err) {

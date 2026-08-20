@@ -227,8 +227,11 @@ export const getViewUrl = async (req, res, next) => {
       }
     }
 
-    // 3. Generate presigned GET URL or return legacy URL
-    if (resource.r2Key || resource.storageProvider === 'r2') {
+    // 3. Generate presigned GET URL for R2 objects, or return raw URL for Google Drive / external links
+    const isExternalUrl = typeof resource.url === 'string' && (resource.url.startsWith('http://') || resource.url.startsWith('https://'));
+    const isR2Key = !!resource.r2Key || (typeof resource.url === 'string' && resource.url.startsWith('pdfs/'));
+
+    if (isR2Key && !isExternalUrl) {
       const key = resource.r2Key || resource.url;
       const expiresIn = 1800; // 30 minutes
       const viewUrl = await generatePresignedViewUrl({ key, expiresIn });
@@ -243,13 +246,13 @@ export const getViewUrl = async (req, res, next) => {
       });
     }
 
-    // Legacy external or Cloudinary URL
+    // Google Drive / External URL
     return res.json({
       success: true,
       viewUrl: resource.url,
       title: resource.title,
       resourceId: resource._id,
-      storageProvider: resource.storageProvider || 'legacy',
+      storageProvider: 'external',
     });
   } catch (err) {
     next(err);

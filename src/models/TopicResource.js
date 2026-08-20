@@ -12,7 +12,7 @@ const topicResourceSchema = new mongoose.Schema(
     originalFileName: { type: String, trim: true },
     fileSize: { type: Number },
     contentType: { type: String, default: 'application/pdf' },
-    storageProvider: { type: String, enum: ['r2', 'cloudinary', 'external'], default: 'r2' },
+    storageProvider: { type: String, enum: ['r2', 'cloudinary', 'external'], default: 'external' },
   },
   { timestamps: true }
 );
