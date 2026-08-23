@@ -35,6 +35,7 @@ export const register = async (req, res, next) => {
     if (existing) {
       return res.status(400).json({ message: 'Email already registered' });
     }
+
     const otp = generateOtp(6);
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
     await OtpVerification.deleteMany({ email });
@@ -53,7 +54,9 @@ export const register = async (req, res, next) => {
 export const verifyOtp = async (req, res, next) => {
   try {
     const { email, otp, name, password, contact, university, college } = req.body;
-    // validate required 
+    if (!email || !otp) {
+      return res.status(400).json({ message: 'Email and verification code are required' });
+    }
 
     const existing = await User.findOne({ email });
     if (existing) {
@@ -67,15 +70,17 @@ export const verifyOtp = async (req, res, next) => {
       await OtpVerification.deleteOne({ _id: record._id });
       return res.status(400).json({ message: 'Verification code has expired' });
     }
+
     const user = await User.create({ name, email, password, contact: contact || '', university, college, role: 'student', isVerified: true });
-    // Try to assign free-trial packages. Projects may use a Plan document or only Package records.
+    await OtpVerification.deleteOne({ _id: record._id });
+
+    // Try to assign free-trial packages.
     const freeTrialPlan = await Plan.findOne({ planKey: 'free-trial' }).catch(() => null);
     if (freeTrialPlan) {
       user.activePlanId = freeTrialPlan._id;
       await user.save();
     }
 
-    // Find ALL Packages to use for the free trial via single query instead of cascading findOne calls.
     try {
       const freePkgQuery = [];
       if (freeTrialPlan) {
@@ -102,10 +107,10 @@ export const verifyOtp = async (req, res, next) => {
       }
     } catch (err) {
       // do not block registration on failures here
-
     }
-    await OtpVerification.deleteOne({ _id: record._id });
+
     await sendRegistrationConfirmation(email, name).catch(() => { });
+
     // create a session for the newly registered student
     const session = await Session.create({
       user: user._id,
@@ -114,6 +119,7 @@ export const verifyOtp = async (req, res, next) => {
     });
     const token = signToken(user._id, session._id);
     const u = await User.findById(user._id).select('-password');
+
     res.status(201).json({
       token,
       user: u,
@@ -139,7 +145,7 @@ export const login = async (req, res, next) => {
       return res.status(401).json({ message: 'Invalid email or password' });
     }
 
-    // 2FA / Device Recognition Check
+    // 2FA / NEW DEVICE EMAIL VERIFICATION CHECK
     if (user.role === 'student' && deviceId) {
       const isTrusted = (user.trustedDevices || []).some(d => d.deviceId === deviceId);
       if (!isTrusted) {
@@ -211,30 +217,39 @@ export const verifyLogin2FA = async (req, res, next) => {
       return res.status(400).json({ message: 'Invalid or expired verification code' });
     }
 
-    // Fire-and-forget cleanup of OTP record
-    OtpVerification.deleteOne({ _id: record._id }).catch(() => {});
+    await OtpVerification.deleteOne({ _id: record._id });
 
-    // Invalidate previous sessions BEFORE creating new session
-    await Session.updateMany({ user: user._id }, { valid: false }).catch(() => { });
+    // Add device to trusted devices if not already added
+    const deviceExists = (user.trustedDevices || []).some(d => d.deviceId === deviceId);
+    if (!deviceExists) {
+      user.trustedDevices = user.trustedDevices || [];
+      user.trustedDevices.push({
+        deviceId,
+        deviceName: deviceName || 'Browser',
+        addedAt: new Date(),
+        lastUsedAt: new Date()
+      });
+      await user.save();
+    } else {
+      await User.updateOne(
+        { _id: user._id, 'trustedDevices.deviceId': deviceId },
+        { $set: { 'trustedDevices.$.lastUsedAt': new Date() } }
+      ).catch(() => { });
+    }
 
-    // Parallelize trustedDevices update, session creation, and user package lookup
-    const [, session, packages] = await Promise.all([
-      User.findByIdAndUpdate(user._id, {
-        $push: {
-          trustedDevices: {
-            deviceId,
-            name: deviceName || 'Unknown Device',
-            lastUsedAt: new Date()
-          }
-        }
-      }),
+    // Invalidate previous student sessions
+    if (user.role === 'student') {
+      await Session.updateMany({ user: user._id }, { valid: false }).catch(() => { });
+    }
+
+    const [session, packages] = await Promise.all([
       Session.create({
         user: user._id,
         userAgent: req.headers['user-agent'] || '',
         ip: req.ip,
-        deviceId
+        deviceId: deviceId || 'unknown'
       }),
-      UserPackage.find({ user: user._id, status: 'active' }).populate('package').lean()
+      UserPackage.find({ user: user._id, status: 'active' }).populate('package').lean(),
     ]);
 
     const token = signToken(user._id, session._id);
