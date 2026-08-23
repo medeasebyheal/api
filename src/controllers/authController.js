@@ -40,7 +40,13 @@ export const register = async (req, res, next) => {
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
     await OtpVerification.deleteMany({ email });
     await OtpVerification.create({ email, otp, expiresAt });
-    await sendOtpVerification(email, otp, name).catch((err) => console.warn('OTP email failed:', err));
+    const otpResult = await sendOtpVerification(email, otp, name);
+    if (!otpResult.sent) {
+      console.error('[REGISTER OTP EMAIL ERROR]', otpResult.error);
+      return res.status(500).json({
+        message: `Failed to send verification code email: ${otpResult.error || 'Email service error'}. Please verify GMAIL_USER and GMAIL_APP_PASSWORD in production environment.`
+      });
+    }
     res.status(200).json({
       pendingVerification: true,
       email,
@@ -153,7 +159,13 @@ export const login = async (req, res, next) => {
         const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
         await OtpVerification.deleteMany({ email });
         await OtpVerification.create({ email, otp, expiresAt });
-        sendOtpVerification(email, otp, user.name).catch(() => { });
+        const otpResult = await sendOtpVerification(email, otp, user.name);
+        if (!otpResult.sent) {
+          console.error('[2FA OTP EMAIL ERROR]', otpResult.error);
+          return res.status(500).json({
+            message: `Failed to send device verification email: ${otpResult.error || 'Email service error'}. Please verify GMAIL_USER and GMAIL_APP_PASSWORD in production environment.`
+          });
+        }
 
         return res.json({
           require2FA: true,

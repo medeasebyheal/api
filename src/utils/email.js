@@ -4,15 +4,28 @@ let transporter = null;
 
 function getTransporter() {
   if (transporter) return transporter;
-  const user = process.env.GMAIL_USER;
-  const pass = process.env.GMAIL_APP_PASSWORD;
+  const user = process.env.GMAIL_USER || process.env.SMTP_USER || process.env.EMAIL_USER;
+  const pass = process.env.GMAIL_APP_PASSWORD || process.env.SMTP_PASS || process.env.EMAIL_PASS;
   if (!user || !pass) {
-
+    console.warn('[EMAIL WARNING] GMAIL_USER / GMAIL_APP_PASSWORD (or SMTP_USER / SMTP_PASS) not configured in environment.');
     return null;
   }
+
+  const host = process.env.SMTP_HOST || 'smtp.gmail.com';
+  const port = Number(process.env.SMTP_PORT) || 465;
+  const secure = process.env.SMTP_SECURE !== undefined ? process.env.SMTP_SECURE === 'true' : (port === 465);
+
   transporter = nodemailer.createTransport({
-    service: 'gmail',
+    host,
+    port,
+    secure,
     auth: { user, pass },
+    tls: {
+      rejectUnauthorized: false
+    },
+    connectionTimeout: 15000,
+    greetingTimeout: 15000,
+    socketTimeout: 15000,
   });
   return transporter;
 }
@@ -77,18 +90,23 @@ function escapeHtml(str) {
 
 export async function sendEmail({ to, subject, text, html }) {
   const trans = getTransporter();
-  if (!trans) return { sent: false, error: 'Email not configured' };
+  const fromUser = process.env.EMAIL_FROM || process.env.GMAIL_USER || process.env.SMTP_USER || process.env.EMAIL_USER;
+  if (!trans || !fromUser) {
+    console.error('[EMAIL ERROR] Transporter not configured. Check GMAIL_USER and GMAIL_APP_PASSWORD environment variables.');
+    return { sent: false, error: 'Email not configured on server (missing GMAIL_USER or GMAIL_APP_PASSWORD)' };
+  }
   try {
-    await trans.sendMail({
-      from: process.env.GMAIL_USER,
+    const info = await trans.sendMail({
+      from: `MEDEASE <${fromUser}>`,
       to,
       subject,
       text: text || undefined,
       html: html || undefined,
     });
-    return { sent: true };
+    console.log(`[EMAIL SUCCESS] Sent to ${to} (Message ID: ${info.messageId})`);
+    return { sent: true, messageId: info.messageId };
   } catch (err) {
-
+    console.error(`[EMAIL ERROR] Failed to send email to ${to}:`, err.message);
     return { sent: false, error: err.message };
   }
 }
