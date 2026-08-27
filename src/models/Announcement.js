@@ -5,6 +5,7 @@ const announcementSchema = new mongoose.Schema(
   {
     title: { type: String, required: true, trim: true },
     message: { type: String, required: true, trim: true },
+    imageUrl: { type: String, default: null, trim: true },
     type: {
       type: String,
       enum: ['info', 'warning', 'urgent', 'success'],

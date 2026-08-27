@@ -11,7 +11,6 @@ import {
   toggleMarqueeAdmin,
   deleteMarqueeAdmin,
   getActivePopupStudent,
-  dismissPopupStudent,
   getActiveMarqueeStudent,
 } from '../controllers/announcementController.js';
 
@@ -19,7 +18,6 @@ const router = Router();
 
 // Student-facing endpoints (requires user authentication)
 router.get('/active-popup', auth, getActivePopupStudent);
-router.post('/:id/dismiss', auth, dismissPopupStudent);
 router.get('/active-marquee', auth, getActiveMarqueeStudent);
 
 // Admin-facing endpoints (requires admin role)

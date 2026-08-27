@@ -1,5 +1,4 @@
 import { Announcement } from '../models/Announcement.js';
-import { AnnouncementDismissal } from '../models/AnnouncementDismissal.js';
 import { Marquee } from '../models/Marquee.js';
 
 // ==========================================
@@ -20,7 +19,7 @@ export const listAnnouncementsAdmin = async (req, res, next) => {
 
 export const createAnnouncementAdmin = async (req, res, next) => {
   try {
-    const { title, message, type, isActive, startDate, endDate } = req.body;
+    const { title, message, imageUrl, type, isActive, startDate, endDate } = req.body;
 
     if (!title || !message) {
       return res.status(400).json({ message: 'Title and message are required' });
@@ -29,6 +28,7 @@ export const createAnnouncementAdmin = async (req, res, next) => {
     const announcement = await Announcement.create({
       title,
       message,
+      imageUrl: imageUrl || null,
       type: type || 'info',
       isActive: isActive !== undefined ? Boolean(isActive) : true,
       startDate: startDate ? new Date(startDate) : null,
@@ -45,13 +45,14 @@ export const createAnnouncementAdmin = async (req, res, next) => {
 export const updateAnnouncementAdmin = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { title, message, type, isActive, startDate, endDate } = req.body;
+    const { title, message, imageUrl, type, isActive, startDate, endDate } = req.body;
 
     const announcement = await Announcement.findByIdAndUpdate(
       id,
       {
         title,
         message,
+        imageUrl: imageUrl || null,
         type,
         isActive: Boolean(isActive),
         startDate: startDate ? new Date(startDate) : null,
@@ -198,15 +199,14 @@ export const deleteMarqueeAdmin = async (req, res, next) => {
 
 /**
  * GET /api/announcements/active-popup
- * Returns active popup announcement that the current student HAS NOT dismissed.
+ * Returns the currently active popup announcement matching current display window.
+ * Dismissal filtering is handled on client side via sessionStorage.
  */
 export const getActivePopupStudent = async (req, res, next) => {
   try {
-    const userId = req.user._id;
     const now = new Date();
 
-    // Find all active announcements valid for current date
-    const activeAnnouncements = await Announcement.find({
+    const activeAnnouncement = await Announcement.findOne({
       isActive: true,
       deleted: { $ne: true },
       $or: [{ startDate: null }, { startDate: { $lte: now } }],
@@ -215,41 +215,7 @@ export const getActivePopupStudent = async (req, res, next) => {
       .sort({ createdAt: -1 })
       .lean();
 
-    if (!activeAnnouncements.length) {
-      return res.json({ announcement: null });
-    }
-
-    // Get all dismissed announcement IDs for this student
-    const dismissedRecords = await AnnouncementDismissal.find({ user: userId }).select('announcement').lean();
-    const dismissedIds = new Set(dismissedRecords.map((d) => String(d.announcement)));
-
-    // Pick the most recent announcement that student hasn't dismissed yet
-    const pendingAnnouncement = activeAnnouncements.find(
-      (ann) => !dismissedIds.has(String(ann._id))
-    );
-
-    res.json({ announcement: pendingAnnouncement || null });
-  } catch (err) {
-    next(err);
-  }
-};
-
-/**
- * POST /api/announcements/:id/dismiss
- * Stores persistent dismissal in database for current student
- */
-export const dismissPopupStudent = async (req, res, next) => {
-  try {
-    const userId = req.user._id;
-    const { id: announcementId } = req.params;
-
-    await AnnouncementDismissal.updateOne(
-      { user: userId, announcement: announcementId },
-      { $setOnInsert: { user: userId, announcement: announcementId, dismissedAt: new Date() } },
-      { upsert: true }
-    );
-
-    res.json({ message: 'Announcement dismissed persistently' });
+    res.json({ announcement: activeAnnouncement || null });
   } catch (err) {
     next(err);
   }
