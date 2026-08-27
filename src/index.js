@@ -19,6 +19,8 @@ import notesRoutes from './routes/notes.js';
 import mcqReportRoutes from './routes/mcqReportRoutes.js';
 import customTestRoutes from './routes/customTestRoutes.js';
 import pdfRoutes from './routes/pdfRoutes.js';
+import enrollmentRoutes from './routes/enrollmentRoutes.js';
+import announcementRoutes from './routes/announcementRoutes.js';
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -121,6 +123,8 @@ app.use('/api/notes', notesRoutes);
 app.use('/api/mcq-reports', mcqReportRoutes);
 app.use('/api/custom-tests', customTestRoutes);
 app.use('/api/pdfs', pdfRoutes);
+app.use('/api/admin/enrollment', enrollmentRoutes);
+app.use('/api/announcements', announcementRoutes);
 
 app.use((err, req, res, next) => {
 
