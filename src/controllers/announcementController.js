@@ -21,13 +21,13 @@ export const createAnnouncementAdmin = async (req, res, next) => {
   try {
     const { title, message, imageUrl, type, isActive, startDate, endDate } = req.body;
 
-    if (!title || !message) {
-      return res.status(400).json({ message: 'Title and message are required' });
+    if (!title && !message && !imageUrl) {
+      return res.status(400).json({ message: 'Announcement image or details required' });
     }
 
     const announcement = await Announcement.create({
-      title,
-      message,
+      title: title || 'Announcement Banner',
+      message: message || '',
       imageUrl: imageUrl || null,
       type: type || 'info',
       isActive: isActive !== undefined ? Boolean(isActive) : true,
@@ -50,8 +50,8 @@ export const updateAnnouncementAdmin = async (req, res, next) => {
     const announcement = await Announcement.findByIdAndUpdate(
       id,
       {
-        title,
-        message,
+        title: title || 'Announcement Banner',
+        message: message || '',
         imageUrl: imageUrl || null,
         type,
         isActive: Boolean(isActive),

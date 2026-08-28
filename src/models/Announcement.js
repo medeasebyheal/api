@@ -3,8 +3,8 @@ import { softDelete } from './plugins/softDelete.js';
 
 const announcementSchema = new mongoose.Schema(
   {
-    title: { type: String, required: true, trim: true },
-    message: { type: String, required: true, trim: true },
+    title: { type: String, trim: true, default: '' },
+    message: { type: String, trim: true, default: '' },
     imageUrl: { type: String, default: null, trim: true },
     type: {
       type: String,
