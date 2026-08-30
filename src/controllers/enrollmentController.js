@@ -3,48 +3,73 @@ import { UserPackage } from '../models/UserPackage.js';
 
 /**
  * GET /api/admin/enrollment/stats
- * Fetches total count of students per MS year category (MS 1 - MS 5) plus unassigned/overall summary.
+ * Fetches total count of students per MS year category (MS 1 - MS 5)
+ * with breakdown for Package Students vs Free Trial Students.
  */
 export const getEnrollmentStats = async (req, res, next) => {
   try {
     const studentMatch = { role: 'student', deleted: { $ne: true } };
 
-    const [totalStudents, verifiedCount, blockedCount, activePackageUsers] = await Promise.all([
+    // Fetch active user packages to distinguish paid package students
+    const activePackages = await UserPackage.find({ status: 'active' })
+      .populate('package', 'name code type price')
+      .lean();
+
+    const paidUserIds = new Set();
+    const freeUserIds = new Set();
+
+    for (const up of activePackages) {
+      const isFree = Boolean(
+        up.package &&
+          (String(up.package.type || '').toLowerCase().includes('-free') || Number(up.package.price || 0) === 0)
+      );
+      if (isFree) {
+        freeUserIds.add(String(up.user));
+      } else {
+        paidUserIds.add(String(up.user));
+      }
+    }
+
+    const [totalStudents, verifiedCount, blockedCount] = await Promise.all([
       User.countDocuments(studentMatch),
       User.countDocuments({ ...studentMatch, isVerified: true }),
       User.countDocuments({ ...studentMatch, isBlocked: true }),
-      UserPackage.distinct('user', { status: 'active' }),
     ]);
 
-    // Aggregate counts by academicDetails.year
-    const yearAggregation = await User.aggregate([
-      { $match: studentMatch },
-      {
-        $group: {
-          _id: '$academicDetails.year',
-          count: { $sum: 1 },
-          verifiedCount: {
-            $sum: { $cond: [{ $eq: ['$isVerified', true] }, 1, 0] },
-          },
-          blockedCount: {
-            $sum: { $cond: [{ $eq: ['$isBlocked', true] }, 1, 0] },
-          },
-        },
-      },
-    ]);
+    // Fetch all active students to aggregate per year (1 to 5 + unassigned)
+    const allStudents = await User.find(studentMatch)
+      .select('academicDetails.year isVerified isBlocked freeTrialUsed')
+      .lean();
 
-    // Map stats for MS 1 to MS 5
     const yearsMap = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
     const yearsVerifiedMap = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
-    let unassignedCount = 0;
+    const yearsPackageMap = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+    const yearsFreeTrialMap = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
 
-    for (const item of yearAggregation) {
-      const yearNum = Number(item._id);
+    let unassignedTotal = 0;
+    let unassignedPackage = 0;
+    let unassignedFreeTrial = 0;
+
+    for (const student of allStudents) {
+      const sId = String(student._id);
+      const isPackage = paidUserIds.has(sId);
+      const yearNum = Number(student.academicDetails?.year);
+
       if (yearNum >= 1 && yearNum <= 5) {
-        yearsMap[yearNum] = item.count;
-        yearsVerifiedMap[yearNum] = item.verifiedCount;
+        yearsMap[yearNum] = (yearsMap[yearNum] || 0) + 1;
+        if (student.isVerified) {
+          yearsVerifiedMap[yearNum] = (yearsVerifiedMap[yearNum] || 0) + 1;
+        }
+
+        if (isPackage) {
+          yearsPackageMap[yearNum] = (yearsPackageMap[yearNum] || 0) + 1;
+        } else {
+          yearsFreeTrialMap[yearNum] = (yearsFreeTrialMap[yearNum] || 0) + 1;
+        }
       } else {
-        unassignedCount += item.count;
+        unassignedTotal += 1;
+        if (isPackage) unassignedPackage += 1;
+        else unassignedFreeTrial += 1;
       }
     }
 
@@ -53,16 +78,21 @@ export const getEnrollmentStats = async (req, res, next) => {
       label: `MS ${year}`,
       title: `Year ${year} Medical Student`,
       totalStudents: yearsMap[year] || 0,
+      packageStudents: yearsPackageMap[year] || 0,
+      freeTrialStudents: yearsFreeTrialMap[year] || 0,
       verifiedStudents: yearsVerifiedMap[year] || 0,
     }));
 
     res.json({
       summary: {
         totalStudents,
+        totalPackageStudents: paidUserIds.size,
+        totalFreeTrialStudents: Math.max(0, totalStudents - paidUserIds.size),
         verifiedStudents: verifiedCount,
         blockedStudents: blockedCount,
-        subscribedStudents: activePackageUsers.length,
-        unassignedStudents: unassignedCount,
+        unassignedStudents: unassignedTotal,
+        unassignedPackageStudents: unassignedPackage,
+        unassignedFreeTrialStudents: unassignedFreeTrial,
       },
       categories,
     });
@@ -74,11 +104,11 @@ export const getEnrollmentStats = async (req, res, next) => {
 /**
  * GET /api/admin/enrollment/students
  * Fetches students grouped/filtered by enrolled year (1..5, 'unassigned', or 'all')
- * Supports search and status filtering.
+ * Supports search, status filtering, and studentType ('package' | 'free_trial' | 'all').
  */
 export const getEnrollmentStudents = async (req, res, next) => {
   try {
-    const { year, search, status, page = 1, limit = 25 } = req.query;
+    const { year, search, status, studentType, page = 1, limit = 25 } = req.query;
 
     const filter = { role: 'student', deleted: { $ne: true } };
 
@@ -124,11 +154,36 @@ export const getEnrollmentStudents = async (req, res, next) => {
       ];
 
       if (filter.$or) {
-        // combine existing year $or with search conditions
         filter.$and = [{ $or: filter.$or }, { $or: searchConditions }];
         delete filter.$or;
       } else {
         filter.$or = searchConditions;
+      }
+    }
+
+    // Student Type filter (Package vs Free Trial)
+    if (studentType && studentType !== 'all') {
+      const activePaidUserPackages = await UserPackage.find({ status: 'active' })
+        .populate('package', 'price type')
+        .lean();
+
+      const paidUserIds = new Set();
+      for (const up of activePaidUserPackages) {
+        const isFree = Boolean(
+          up.package &&
+            (String(up.package.type || '').toLowerCase().includes('-free') || Number(up.package.price || 0) === 0)
+        );
+        if (!isFree) {
+          paidUserIds.add(String(up.user));
+        }
+      }
+
+      const paidIds = Array.from(paidUserIds);
+
+      if (studentType === 'package') {
+        filter._id = { ...(filter._id || {}), $in: paidIds.length ? paidIds : ['000000000000000000000000'] };
+      } else if (studentType === 'free_trial') {
+        filter._id = { ...(filter._id || {}), $nin: paidIds };
       }
     }
 
@@ -163,10 +218,19 @@ export const getEnrollmentStudents = async (req, res, next) => {
       const enrolledYear = s.academicDetails?.year ? Number(s.academicDetails.year) : null;
       const categoryLabel = enrolledYear && enrolledYear >= 1 && enrolledYear <= 5 ? `MS ${enrolledYear}` : 'Unassigned';
 
+      const isPaidPackage = Boolean(
+        up &&
+          up.package &&
+          !String(up.package.type || '').toLowerCase().includes('-free') &&
+          Number(up.package.price || 0) > 0
+      );
+
       return {
         ...s,
         categoryLabel,
         enrolledYear,
+        isPackageStudent: isPaidPackage,
+        isFreeTrialStudent: !isPaidPackage,
         activePackage: up
           ? {
               packageName: up.package?.name || 'Subscribed Package',
