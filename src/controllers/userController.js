@@ -80,23 +80,27 @@ export const list = async (req, res, next) => {
       status: 'active'
     }).populate('package').lean();
 
-    const pkgByUser = {};
+    const pkgsByUser = {};
     for (const up of activePackages) {
-      pkgByUser[String(up.user)] = up;
+      const sId = String(up.user);
+      if (!pkgsByUser[sId]) pkgsByUser[sId] = [];
+      pkgsByUser[sId].push(up);
     }
 
     const usersWithSubscription = users.map((u) => {
-      const up = pkgByUser[String(u._id)] || null;
+      const uPackages = pkgsByUser[String(u._id)] || [];
+      const primaryUp = uPackages[0] || null;
       const doc = u.toObject ? u.toObject() : u;
       const hasAcademic =
         doc.role === 'student' &&
         Boolean(doc.academicDetails && (doc.academicDetails.institution || doc.academicDetails.rollNumber || doc.academicDetails.year));
-      const hasActivePackage = Boolean(up) || hasAcademic;
+      const hasActivePackage = uPackages.length > 0 || hasAcademic;
       const isFreeTrial = Boolean(
-        up && (up.package?.type?.toLowerCase?.().includes('-free') || Number(up.package?.price) === 0)
+        primaryUp && (primaryUp.package?.type?.toLowerCase?.().includes('-free') || Number(primaryUp.package?.price) === 0)
       );
       return {
         ...doc,
+        packages: uPackages,
         hasActivePackage,
         isFreeTrial,
       };
@@ -123,15 +127,16 @@ export const getOne = async (req, res, next) => {
     if (!user) {
       return res.status(404).json({ message: 'User not found' });
     }
-    // include subscription metadata
-    const up = await UserPackage.findOne({ user: user._id, status: 'active' }).populate('package').lean().catch(() => null);
+    // include subscription metadata and active packages array
+    const userPackages = await UserPackage.find({ user: user._id, status: 'active' }).populate('package').lean().catch(() => []);
+    const primaryUp = userPackages[0] || null;
     const hasAcademic =
       user.role === 'student' &&
       Boolean(user.academicDetails && (user.academicDetails.institution || user.academicDetails.rollNumber || user.academicDetails.year));
-    const hasActivePackage = Boolean(up) || hasAcademic;
-    const isFreeTrial = Boolean(up && (up.package?.type?.toLowerCase?.().includes('-free') || Number(up.package?.price) === 0));
+    const hasActivePackage = userPackages.length > 0 || hasAcademic;
+    const isFreeTrial = Boolean(primaryUp && (primaryUp.package?.type?.toLowerCase?.().includes('-free') || Number(primaryUp.package?.price) === 0));
 
-    res.json({ ...user, hasActivePackage, isFreeTrial });
+    res.json({ ...user, packages: userPackages, hasActivePackage, isFreeTrial });
 
   } catch (err) {
     next(err);
@@ -255,6 +260,61 @@ export const revokeAccess = async (req, res, next) => {
       return res.status(404).json({ message: 'User not found' });
     }
 
+    const { userPackageId, scope } = req.body || {};
+
+    // Individual Package Revocation
+    if (userPackageId || scope === 'individual') {
+      if (!userPackageId) {
+        return res.status(400).json({ message: 'userPackageId is required for individual package revocation.' });
+      }
+
+      const userPackage = await UserPackage.findOne({
+        _id: userPackageId,
+        user: user._id,
+        status: 'active'
+      });
+
+      if (!userPackage) {
+        return res.status(404).json({ message: 'Active package subscription not found for this user.' });
+      }
+
+      userPackage.status = 'expired';
+      userPackage.expiresAt = new Date();
+      await userPackage.save();
+
+      const remainingPackages = await UserPackage.find({
+        user: user._id,
+        status: 'active'
+      }).populate('package').lean();
+
+      let sessionsInvalidatedCount = 0;
+      if (remainingPackages.length === 0) {
+        user.activePlanId = null;
+        await user.save().catch(() => {});
+        const sessionsResult = await Session.updateMany(
+          { user: user._id, valid: true },
+          { valid: false }
+        ).catch(() => ({ modifiedCount: 0 }));
+        sessionsInvalidatedCount = sessionsResult.modifiedCount ?? sessionsResult.nModified ?? 0;
+      }
+
+      const u = await User.findById(user._id).select('-password');
+
+      return res.json({
+        message: 'Individual package access revoked successfully',
+        scope: 'individual',
+        revokedPackageId: userPackageId,
+        remainingPackagesCount: remainingPackages.length,
+        user: {
+          ...(u.toObject ? u.toObject() : u),
+          packages: remainingPackages,
+          hasActivePackage: remainingPackages.length > 0
+        },
+        sessionsInvalidatedCount,
+      });
+    }
+
+    // Full Package Revocation (scope === 'full' or no specific userPackageId)
     const sessionsResult = await Session.updateMany(
       { user: user._id, valid: true },
       { valid: false }
@@ -270,9 +330,14 @@ export const revokeAccess = async (req, res, next) => {
 
     const u = await User.findById(user._id).select('-password');
 
-    res.json({
-      message: 'Access revoked',
-      user: u,
+    return res.json({
+      message: 'Full package access revoked successfully',
+      scope: 'full',
+      user: {
+        ...(u.toObject ? u.toObject() : u),
+        packages: [],
+        hasActivePackage: false
+      },
       expiredPackagesCount: expiredPackagesResult.modifiedCount ?? expiredPackagesResult.nModified ?? 0,
       sessionsInvalidatedCount: sessionsResult.modifiedCount ?? sessionsResult.nModified ?? 0,
     });

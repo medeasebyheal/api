@@ -148,7 +148,10 @@ export const getEnrollmentStudents = async (req, res, next) => {
         { name: regex },
         { email: regex },
         { contact: regex },
+        { college: regex },
+        { university: regex },
         { 'academicDetails.institution': regex },
+        { 'academicDetails.program': regex },
         { 'academicDetails.rollNumber': regex },
         { 'academicDetails.batch': regex },
       ];
@@ -208,35 +211,44 @@ export const getEnrollmentStudents = async (req, res, next) => {
       .populate('package', 'name code type price')
       .lean();
 
-    const pkgByUser = {};
+    const pkgsByUser = {};
     for (const up of activePackages) {
-      pkgByUser[String(up.user)] = up;
+      const sId = String(up.user);
+      if (!pkgsByUser[sId]) pkgsByUser[sId] = [];
+      pkgsByUser[sId].push(up);
     }
 
     const formattedStudents = students.map((s) => {
-      const up = pkgByUser[String(s._id)] || null;
+      const uPackages = pkgsByUser[String(s._id)] || [];
+      const primaryUp = uPackages[0] || null;
       const enrolledYear = s.academicDetails?.year ? Number(s.academicDetails.year) : null;
       const categoryLabel = enrolledYear && enrolledYear >= 1 && enrolledYear <= 5 ? `MS ${enrolledYear}` : 'Unassigned';
 
-      const isPaidPackage = Boolean(
-        up &&
+      const isPaidPackage = uPackages.some(
+        (up) =>
           up.package &&
           !String(up.package.type || '').toLowerCase().includes('-free') &&
           Number(up.package.price || 0) > 0
       );
 
+      const collegeName = s.college || s.academicDetails?.institution || s.university || '—';
+      const programName = s.academicDetails?.program || 'MBBS';
+
       return {
         ...s,
         categoryLabel,
         enrolledYear,
+        collegeName,
+        programName,
         isPackageStudent: isPaidPackage,
         isFreeTrialStudent: !isPaidPackage,
-        activePackage: up
+        packages: uPackages,
+        activePackage: primaryUp
           ? {
-              packageName: up.package?.name || 'Subscribed Package',
-              type: up.package?.type || 'paid',
-              approvedAt: up.approvedAt,
-              expiresAt: up.expiresAt,
+              packageName: primaryUp.package?.name || 'Subscribed Package',
+              type: primaryUp.package?.type || 'paid',
+              approvedAt: primaryUp.approvedAt,
+              expiresAt: primaryUp.expiresAt,
             }
           : null,
       };
