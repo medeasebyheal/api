@@ -452,9 +452,11 @@ export const bulkCreateMcqs = async (req, res, next) => {
       mcqSet: req.body.mcqSet || '',
       question: m.question,
       options: m.options,
-      correctIndex: m.correctIndex,
+      correctIndex: m.correctIndex ?? 0,
       explanation: m.explanation || '',
-      type: req.body.type || 'text',
+      type: m.imageUrl ? 'image' : (req.body.type || 'text'),
+      imageUrl: m.imageUrl || undefined,
+      explanationImageUrl: m.explanationImageUrl || undefined,
     }));
     const created = docsToInsert.length > 0 ? await Mcq.insertMany(docsToInsert) : [];
     res.status(201).json({ created: created.length, errors, partialBlockIndices: partialBlockIndices || [], mcqs: created, source: source || null, usage: usage || null });
@@ -1027,18 +1029,27 @@ export const bulkCreateProffJsmuPaperMcqs = async (req, res, next) => {
     const { year, paper } = await getJsmuYearAndPaper(req.params.yearId, req.params.paperId);
     if (!year || !paper) return res.status(404).json({ message: 'Year or paper not found' });
     if (paper.type !== 'mcq') return res.status(400).json({ message: 'Paper is not an MCQ paper' });
-    const rawText = req.body.text || req.body.raw || '';
+    const providedMcqs = Array.isArray(req.body.mcqs) ? req.body.mcqs : null;
     let mcqs, errors, partialBlockIndices, source, usage;
-    try {
-      ({ mcqs, errors, partialBlockIndices, source, usage } = await parseBulkMcqs(rawText));
-    } catch (err) {
-      if (err.isGeminiExhausted) {
-        return res.status(429).json({ message: err.message, resetAt: err.resetAt });
+    if (providedMcqs) {
+      mcqs = providedMcqs;
+      errors = [];
+      partialBlockIndices = [];
+      source = 'client';
+      usage = null;
+    } else {
+      const rawText = req.body.text || req.body.raw || '';
+      try {
+        ({ mcqs, errors, partialBlockIndices, source, usage } = await parseBulkMcqs(rawText));
+      } catch (err) {
+        if (err.isGeminiExhausted) {
+          return res.status(429).json({ message: err.message, resetAt: err.resetAt });
+        }
+        if (err.isGeminiMissing) {
+          return res.status(400).json({ message: err.message });
+        }
+        throw err;
       }
-      if (err.isGeminiMissing) {
-        return res.status(400).json({ message: err.message });
-      }
-      throw err;
     }
 
     const docsToInsert = mcqs.map((m) => ({
@@ -1049,7 +1060,9 @@ export const bulkCreateProffJsmuPaperMcqs = async (req, res, next) => {
       options: m.options?.length ? m.options : ['Option 1', 'Option 2'],
       correctIndex: m.correctIndex ?? 0,
       explanation: m.explanation || '',
-      type: req.body.type || 'text',
+      type: m.imageUrl ? 'image' : (req.body.type || 'text'),
+      imageUrl: m.imageUrl || undefined,
+      explanationImageUrl: m.explanationImageUrl || undefined,
     }));
     const created = docsToInsert.length > 0 ? await ProffMcq.insertMany(docsToInsert) : [];
     res.status(201).json({ created: created.length, errors, partialBlockIndices: partialBlockIndices || [], mcqs: created, source: source || null, usage: usage || null });
@@ -1201,18 +1214,27 @@ export const bulkCreateProffOtherSubjectMcqs = async (req, res, next) => {
   try {
     const { year, subject } = await getOtherYearAndSubject(req.params.yearId, req.params.subjectId);
     if (!year || !subject) return res.status(404).json({ message: 'Year or subject not found' });
-    const rawText = req.body.text || req.body.raw || '';
+    const providedMcqs = Array.isArray(req.body.mcqs) ? req.body.mcqs : null;
     let mcqs, errors, partialBlockIndices, source, usage;
-    try {
-      ({ mcqs, errors, partialBlockIndices, source, usage } = await parseBulkMcqs(rawText));
-    } catch (err) {
-      if (err.isGeminiExhausted) {
-        return res.status(429).json({ message: err.message, resetAt: err.resetAt });
+    if (providedMcqs) {
+      mcqs = providedMcqs;
+      errors = [];
+      partialBlockIndices = [];
+      source = 'client';
+      usage = null;
+    } else {
+      const rawText = req.body.text || req.body.raw || '';
+      try {
+        ({ mcqs, errors, partialBlockIndices, source, usage } = await parseBulkMcqs(rawText));
+      } catch (err) {
+        if (err.isGeminiExhausted) {
+          return res.status(429).json({ message: err.message, resetAt: err.resetAt });
+        }
+        if (err.isGeminiMissing) {
+          return res.status(400).json({ message: err.message });
+        }
+        throw err;
       }
-      if (err.isGeminiMissing) {
-        return res.status(400).json({ message: err.message });
-      }
-      throw err;
     }
 
     const docsToInsert = mcqs.map((m) => ({
@@ -1223,7 +1245,9 @@ export const bulkCreateProffOtherSubjectMcqs = async (req, res, next) => {
       options: m.options?.length ? m.options : ['Option 1', 'Option 2'],
       correctIndex: m.correctIndex ?? 0,
       explanation: m.explanation || '',
-      type: req.body.type || 'text',
+      type: m.imageUrl ? 'image' : (req.body.type || 'text'),
+      imageUrl: m.imageUrl || undefined,
+      explanationImageUrl: m.explanationImageUrl || undefined,
     }));
     const created = docsToInsert.length > 0 ? await ProffMcq.insertMany(docsToInsert) : [];
     res.status(201).json({ created: created.length, errors, partialBlockIndices: partialBlockIndices || [], mcqs: created, source: source || null, usage: usage || null });

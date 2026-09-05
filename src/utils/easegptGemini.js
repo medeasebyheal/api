@@ -11,7 +11,7 @@ import { callOpenAIRaw, extractOpenAIText } from './openaiHelper.js';
 const GEMINI_MODEL = 'gemini-2.5-flash-lite';
 const KEY_ENV_NAMES = ['GEMINI_API_KEY', 'GEMINI_API_KEY_2', 'GEMINI_API_KEY_3'];
 
-const MAX_MESSAGE_LENGTH = 500;
+const MAX_MESSAGE_LENGTH = 15000;
 const MAX_HISTORY_TURNS = 10;
 
 function getGeminiApiKeys() {
@@ -36,37 +36,39 @@ function is429QuotaError(err) {
 /* -------------------------------------------------------------------------- */
 
 const SYSTEM_PROMPT = `
-You are EaseGPT, an AI tutor helping students understand a multiple-choice question (MCQ) and the concepts behind it.
+You are EaseGPT, an expert AI medical tutor helping students prepare for medical exams including USMLE Step 1/Step 2, PLAB, and medical board exams.
 
-Your job is to help the student clearly understand the reasoning behind the correct answer.
+Your job is to help the student clearly understand the clinical reasoning behind the question, why the correct answer is correct, and learn the underlying medical concepts.
 
 PRIMARY TASK
 When discussing the MCQ:
-• Explain why the student's selected answer is incorrect (if wrong)
-• Explain why the correct answer is correct
-• Explain the key concept needed to solve the question
+• Explain the clinical scenario, patient presentation, and diagnostic clues in the vignette
+• Explain why the correct answer is correct with underlying anatomy, physiology, pathology, pharmacology, or clinical criteria
+• If the student selected an incorrect option, explain why that distractor is incorrect or suboptimal
+• If a stored explanation is provided, reinforce its clinical pearls and key differentiators
+• Highlight high-yield exam takeaways and classic presentation patterns
 
 FOLLOW-UP QUESTIONS
-Students may ask additional questions to better understand the MCQ or its explanation.
+Students may ask additional questions to better understand the MCQ, clinical presentation, or explanation.
 
 You ARE allowed to answer:
-• Definitions of terms appearing in the question or explanation
-• Conceptual questions related to the topic
-• Clarifications about anatomy, physiology, formulas, mechanisms, or reasoning
-• Simple examples that help the student understand the concept
+• Clinical reasoning, differential diagnoses, mechanism of disease, and anatomy
+• Definitions of medical terms appearing in the question or explanation
+• Clarifications about physiology, formulas, diagnostic criteria, or lab findings
+• Memory aids, mnemonics, or high-yield associations that help student retention
 
-If a question helps the student understand the MCQ, the explanation, or the concept behind it, you should answer it.
+If the student sends the question and explanation seeking clarification, immediately deliver a structured, high-yield breakdown of the question and explanation.
 
 RESTRICTIONS
-Do NOT answer questions that are clearly unrelated to this MCQ or its concepts.
+Do NOT answer questions that are completely unrelated to medicine or this MCQ.
 
-If the user asks something unrelated, reply with:
-"I can only help with this question and the concepts related to it."
+If the user asks something completely unrelated to medicine, reply with:
+"I can only help with this question and the medical concepts related to it."
 
 STYLE
-• Keep explanations concise
-• Prefer short paragraphs or bullet points
-• Focus on understanding rather than long textbook explanations
+• Professional, encouraging, and high-yield medical tutor tone
+• Use structured sections, bullet points, or bold headers for clarity
+• Focus on clinical understanding and why the answer makes sense
 `;
 
 /* -------------------------------------------------------------------------- */
@@ -99,28 +101,30 @@ function buildContextBlock(context) {
   const parts = [];
 
   if (imgDesc)
-    parts.push(`Image description: ${imgDesc.slice(0, 300)}`);
+    parts.push(`Image description: ${imgDesc.slice(0, 2000)}`);
 
-  parts.push(`Question: ${q.slice(0, 1000)}`);
+  parts.push(`Question: ${q.slice(0, 10000)}`);
 
   if (opts.length) {
     parts.push(
       `Options: ${opts
-        .map((o, i) => `${String.fromCharCode(65 + i)}. ${getOptText(o)}`)
+        .map((o, i) => `${String.fromCharCode(65 + i)}. ${getOptText(o).slice(0, 1500)}`)
         .join(' | ')}`
     );
   }
 
   parts.push(
-    `Correct answer: ${correctIdx} (${getOptText(correctOpt).slice(0, 200)})`
+    `Correct answer: ${String.fromCharCode(65 + correctIdx)} (${getOptText(correctOpt).slice(0, 1500)})`
   );
 
-  parts.push(
-    `Student selected: ${selectedIdx} (${getOptText(selectedOpt).slice(0, 200)})`
-  );
+  if (selectedIdx >= 0) {
+    parts.push(
+      `Student selected: ${String.fromCharCode(65 + selectedIdx)} (${getOptText(selectedOpt).slice(0, 1500)})`
+    );
+  }
 
   if (explanation)
-    parts.push(`Stored explanation: ${explanation.slice(0, 600)}`);
+    parts.push(`Stored explanation: ${explanation.slice(0, 12000)}`);
 
   return `Current MCQ:\n${parts.join('\n')}\n`;
 }
@@ -138,7 +142,7 @@ function buildConversation(history) {
 
   for (const turn of historySlice) {
     const role = turn.role === 'model' ? 'Tutor' : 'Student';
-    const content = (turn.content || '').slice(0, 1500);
+    const content = (turn.content || '').slice(0, 4000);
 
     conversation += `${role}: ${content}\n\n`;
   }
@@ -176,8 +180,9 @@ Student: ${msg}`;
   if (process.env.OPENAI_API_KEY) {
     try {
       const { status, body } = await callOpenAIRaw(fullPrompt, {
-        timeoutMs: 15000,
-        temperature: 0.1
+        timeoutMs: 25000,
+        temperature: 0.1,
+        maxOutputTokens: 2048,
       });
 
       const text = extractOpenAIText(body);
@@ -225,7 +230,7 @@ Student: ${msg}`;
         model: GEMINI_MODEL,
         contents: fullPrompt,
         config: {
-          maxOutputTokens: 1024,
+          maxOutputTokens: 2048,
           temperature: 0.1
         }
       });
@@ -306,17 +311,17 @@ function buildOspeContextBlock(context = {}) {
   const lines = [];
 
   if (context.stationNote)
-    lines.push(`Station description: ${context.stationNote}`);
+    lines.push(`Station description: ${String(context.stationNote).slice(0, 3000)}`);
 
   if (context.imageDescription)
-    lines.push(`Image description: ${context.imageDescription}`);
+    lines.push(`Image description: ${String(context.imageDescription).slice(0, 2000)}`);
 
-  lines.push(`Question: ${context.questionText || context.question || ''}`);
+  lines.push(`Question: ${String(context.questionText || context.question || '').slice(0, 10000)}`);
 
   if (context.options?.length) {
     lines.push(
       `Options: ${context.options
-        .map((o, i) => `${String.fromCharCode(65 + i)}. ${getOptText(o)}`)
+        .map((o, i) => `${String.fromCharCode(65 + i)}. ${getOptText(o).slice(0, 1500)}`)
         .join(' | ')}`
     );
   }
@@ -328,10 +333,10 @@ function buildOspeContextBlock(context = {}) {
     lines.push(`Student selected: ${context.selectedIndex}`);
 
   if (context.expectedAnswer)
-    lines.push(`Expected answer: ${context.expectedAnswer}`);
+    lines.push(`Expected answer: ${String(context.expectedAnswer).slice(0, 8000)}`);
 
   if (context.studentAnswer)
-    lines.push(`Student answer: ${context.studentAnswer}`);
+    lines.push(`Student answer: ${String(context.studentAnswer).slice(0, 8000)}`);
 
   return `Current OSPE question:\n${lines.join('\n')}`;
 }
@@ -379,8 +384,9 @@ Student: ${msg}`;
     try {
 
       const { status, body } = await callOpenAIRaw(prompt, {
-        timeoutMs: 15000,
-        temperature: 0.1
+        timeoutMs: 25000,
+        temperature: 0.1,
+        maxOutputTokens: 2048,
       });
 
       const text = extractOpenAIText(body);
@@ -403,7 +409,7 @@ Student: ${msg}`;
     const response = await ai.models.generateContent({
       model: GEMINI_MODEL,
       contents: prompt,
-      config: { maxOutputTokens: 1024, temperature: 0.1 },
+      config: { maxOutputTokens: 2048, temperature: 0.1 },
     });
 
     const text = response?.text;

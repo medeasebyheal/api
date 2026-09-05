@@ -7,7 +7,7 @@ import { generateChatReply, generateOspeChatReply } from '../utils/easegptGemini
 import { rateLimitUser } from '../middleware/rateLimitParse.js';
 
 
-const MAX_MESSAGE_LENGTH = 500;
+const MAX_MESSAGE_LENGTH = 15000;
 
 function applyRateLimit(req, res) {
   return new Promise((resolve, reject) => {
@@ -79,7 +79,7 @@ export const easegptChat = async (req, res, next) => {
           )
           .map((t) => ({
             role: t.role,
-            content: t.content.slice(0, 2000),
+            content: t.content.slice(0, 4000),
           }))
       : [];
 
@@ -178,7 +178,7 @@ export const easegptOspeChat = async (req, res, next) => {
           )
           .map((t) => ({
             role: t.role,
-            content: t.content.slice(0, 2000),
+            content: t.content.slice(0, 4000),
           }))
       : [];
 

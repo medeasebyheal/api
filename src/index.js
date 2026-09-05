@@ -46,21 +46,36 @@ const allowedOrigins = [
   'https://medeasebyheal.com',
   'https://www.medeasebyheal.com',
   'http://localhost:5173',
-  'http://localhost:5174'
+  'http://localhost:5174',
+  'http://localhost:8081',
+  'http://192.168.18.6:8081',
+
 ].filter(Boolean);
 
 const corsOptions = {
-  origin: (origin, cb) => {
-    // allow requests with no origin (like curl, mobile apps, or server-to-server)
-    if (!origin) return cb(null, true);
-    if (allowedOrigins.includes(origin)) return cb(null, true);
-    // disallow other origins
-    return cb(new Error('Not allowed by CORS'), false);
-  },
-  credentials: true,
-  optionsSuccessStatus: 204,
-};
+  origin: (origin, callback) => {
+    // Allow requests without an Origin header
+    // Useful for mobile apps, Postman, etc.
+    if (!origin) {
+      return callback(null, true);
+    }
 
+    // Existing allowed origins
+    if (allowedOrigins.includes(origin)) {
+      return callback(null, true);
+    }
+
+    // Allow local network IPs during development
+    const isLocalNetwork =
+      /^http:\/\/192\.168\.\d{1,3}\.\d{1,3}:8081$/.test(origin);
+
+    if (isLocalNetwork && process.env.NODE_ENV !== 'production') {
+      return callback(null, true);
+    }
+
+    callback(new Error('Not allowed by CORS'));
+  },
+};
 app.use(cors(corsOptions));
 
 // Fallback CORS headers + safe preflight responder.

@@ -45,15 +45,15 @@
  * - Minimum: question + at least 2 options + one marked correct.
  */
 
-const OPTION_PREFIX = /^[a-dA-D][\.\)]\s*/;
+const OPTION_PREFIX = /^[a-hA-H][\.\)]\s*/;
 // Match: 1. / 1) / Q. / Q1. / Q2. / Question (order so Q1. not consumed as Q only)
 const QUESTION_PREFIX = /^(\d+[\.\)]\s*|Q\d+\.?\s*|Q\.?\s*|Question\s*:?\s*)/i;
 const CORRECT_MARKERS = /\s*\((correct|c|right)\)\s*$/i;
 const CHECKMARK_MARKERS = /\s*[✓✔\u2705]\s*$/;  // ✓ ✔ ✅ (U+2705)
 const EXPLANATION_LABEL = /^(explanation|explanation\s*:)\s*$/im;
 const EXPLANATION_LINE = /^Explanation\s*(\([^)]*\))?\s*:?\s*/im;
-// "Correct Answer: C" or "E) Correct Answer: C" — metadata only, not an option
-const CORRECT_ANSWER_LABEL = /^(?:[Ee][\.\)]\s*)?Correct\s+Answer\s*:\s*([A-Da-d])/i;
+// "Correct Answer: C", "Correct answer is F", "Correct: E" — metadata only, not an option
+const CORRECT_ANSWER_LABEL = /^(?:[Ee][\.\)]\s*)?\.?\s*Correct\s+Answer\s*(?:is|:)?\s*([A-Ha-h])/i;
 const VIDEO_LABEL = /^(video|youtube)\s*:?\s*(https?:\S+)\s*$/im;
 const YOUTUBE_URL = /(?:youtube\.com\/watch\?v=|youtu\.be\/)([a-zA-Z0-9_-]{11})/;
 
@@ -81,7 +81,7 @@ function isCorrectMarker(line) {
 }
 
 const BLOCK_BOUNDARY = '\n---BOUNDARY---\n';
-const HAS_OPTION_LINE = /^[a-dA-D][\.\)]\s/m;
+const HAS_OPTION_LINE = /^[a-hA-H][\.\)]\s/m;
 
 /** Split a segment that may contain multiple MCQs (Q1. ... Q2. ... or 1. ... 2. ...) into one block per question. */
 function splitSegmentByQuestionStarts(segment) {
@@ -189,10 +189,10 @@ function parseBlock(block, blockIndex) {
     if (extractYouTubeUrl(line) || /^(video|youtube)\s*:/i.test(line)) continue;
     const correctMatch = line.match(CORRECT_ANSWER_LABEL);
     if (correctMatch) {
-      correctAnswerFromLabel = 'ABCD'.indexOf(correctMatch[1].toUpperCase());
+      correctAnswerFromLabel = 'ABCDEFGH'.indexOf(correctMatch[1].toUpperCase());
       continue;
     }
-    if (optionLines.length < 6) optionLines.push(line);
+    if (optionLines.length < 8) optionLines.push(line);
   }
 
   // If we found "Explanation:" / "Explanation (source):" on a line, explanation starts from that line (rest of line + next lines)
@@ -203,7 +203,7 @@ function parseBlock(block, blockIndex) {
     }
   }
 
-  // Options: take up to 6 lines; one must have (correct). Usually 4 options.
+  // Options: take up to 8 lines; one must have (correct).
   let correctIndex = -1;
   const options = [];
   for (let i = 0; i < optionLines.length; i++) {
@@ -226,12 +226,11 @@ function parseBlock(block, blockIndex) {
       }
     }
   }
-  if (correctIndex === -1 && correctAnswerFromLabel !== undefined) {
+  if (correctIndex === -1 && correctAnswerFromLabel !== undefined && correctAnswerFromLabel !== -1) {
     correctIndex = correctAnswerFromLabel;
   }
 
-  // Prefer exactly 4 options: if we have more, take first 4; if less, pad or use as-is (min 2)
-  let finalOptions = options.slice(0, 6).filter(Boolean);
+  let finalOptions = options.slice(0, 8).filter(Boolean);
   let partial = false;
   if (finalOptions.length < 2) {
     partial = true;
@@ -272,11 +271,10 @@ const PLACEHOLDER_OPTION = /^(no options parsed|add options in edit|\(no options
 function meetsRequiredCriteria(parsed) {
   if (!parsed.question?.trim()) return false;
   const opts = parsed.options || [];
-  if (opts.length !== 4) return false;
+  if (opts.length < 2) return false;
   if (opts.some((o) => !o?.trim() || PLACEHOLDER_OPTION.test(String(o).trim()))) return false;
-  if (typeof parsed.correctIndex !== 'number' || parsed.correctIndex < 0 || parsed.correctIndex > 3) return false;
+  if (typeof parsed.correctIndex !== 'number' || parsed.correctIndex < 0 || parsed.correctIndex >= opts.length) return false;
   if (!opts[parsed.correctIndex]?.trim()) return false;
-  if (!parsed.explanation?.trim()) return false;
   return true;
 }
 
