@@ -92,6 +92,7 @@ function buildContextBlock(context) {
   const correctIdx = context.correctIndex ?? 0;
   const selectedIdx = context.selectedIndex ?? -1;
   const explanation = (typeof context.explanation === 'string' ? context.explanation : '').trim();
+  const explanationImageUrl = (typeof context.explanationImageUrl === 'string' ? context.explanationImageUrl : '').trim();
   const imgDesc = (typeof context.imageDescription === 'string' ? context.imageDescription : '').trim();
 
   const correctOpt = opts[correctIdx];
@@ -125,6 +126,9 @@ function buildContextBlock(context) {
 
   if (explanation)
     parts.push(`Stored explanation: ${explanation.slice(0, 12000)}`);
+
+  if (explanationImageUrl)
+    parts.push(`Stored explanation image URL: ${explanationImageUrl}`);
 
   return `Current MCQ:\n${parts.join('\n')}\n`;
 }

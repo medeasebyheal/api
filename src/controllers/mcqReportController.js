@@ -61,7 +61,7 @@ export const getStudentReports = async (req, res, next) => {
       .sort({ createdAt: -1 })
       .populate({
         path: 'mcq',
-        select: 'question options correctIndex explanation imageUrl',
+        select: 'question options correctIndex explanation imageUrl explanationImageUrl',
       })
       .populate({
         path: 'topic',

@@ -413,6 +413,7 @@ export const submitCustomTest = async (req, res, next) => {
         selectedIndex,
         isCorrect,
         explanation: mcq.explanation,
+        explanationImageUrl: mcq.explanationImageUrl,
       });
     });
 

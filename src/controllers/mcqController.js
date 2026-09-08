@@ -34,6 +34,7 @@ export const submitAttempt = async (req, res, next) => {
       correct,
       correctIndex: mcq.correctIndex,
       explanation: mcq.explanation ?? undefined,
+      explanationImageUrl: mcq.explanationImageUrl ?? undefined,
     });
   } catch (err) {
     next(err);
