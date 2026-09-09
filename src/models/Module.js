@@ -6,6 +6,7 @@ const moduleSchema = new mongoose.Schema(
     year: { type: mongoose.Schema.Types.ObjectId, ref: 'Year', required: true },
     name: { type: String, required: true, trim: true },
     imageUrl: { type: String, trim: true, default: '' },
+    mobileImageUrl: { type: String, trim: true, default: '' },
     subjectIds: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Subject' }],
     universityType: { type: String, enum: ['Other', 'DOW/KMU', 'Both'], default: 'Other' },
   },

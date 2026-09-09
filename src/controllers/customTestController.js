@@ -28,7 +28,7 @@ export const getAccessibleTopics = async (req, res, next) => {
     const isUserAdmin = req.user.role === 'admin' || req.user.role === 'superadmin';
 
     // 1. Fetch all modules
-    const modules = await Module.find().sort({ createdAt: 1 }).select('_id name description year').lean();
+    const modules = await Module.find().sort({ createdAt: 1 }).select('_id name description imageUrl mobileImageUrl year').lean();
 
     // 2. Filter accessible modules efficiently in 1 batch query instead of N sequential loop queries
     let accessibleModules = [];

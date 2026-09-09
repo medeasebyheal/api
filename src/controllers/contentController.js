@@ -37,7 +37,7 @@ export const listYearsWithModules = async (req, res, next) => {
     const yearIds = years.map((y) => y._id);
 
     const modules = await Module.find({ year: { $in: yearIds } })
-      .select('_id name description imageUrl year')
+      .select('_id name description imageUrl mobileImageUrl year')
       .sort({ createdAt: 1 })
       .lean();
 
@@ -64,7 +64,7 @@ export const listModules = async (req, res, next) => {
   try {
     const modules = await Module.find({ year: req.params.yearId })
       .sort({ createdAt: 1 })
-      .select('_id name description imageUrl year')
+      .select('_id name description imageUrl mobileImageUrl year')
       .lean();
 
     res.json(modules);
@@ -76,7 +76,7 @@ export const listModules = async (req, res, next) => {
 export const getModule = async (req, res, next) => {
   try {
     const mod = await Module.findById(req.params.moduleId)
-      .select('_id name description imageUrl year')
+      .select('_id name description imageUrl mobileImageUrl year')
       .lean();
 
     if (!mod) return res.status(404).json({ message: 'Module not found' });
@@ -91,7 +91,7 @@ export const listSubjects = async (req, res, next) => {
   try {
     const subjects = await Subject.find({ module: req.params.moduleId })
       .sort({ createdAt: 1 })
-      .select('_id name imageUrl module')
+      .select('_id name imageUrl mobileImageUrl module')
       .lean();
 
     res.json(subjects);
@@ -103,7 +103,7 @@ export const listSubjects = async (req, res, next) => {
 export const getSubject = async (req, res, next) => {
   try {
     const sub = await Subject.findById(req.params.subjectId)
-      .select('_id name imageUrl videoUrls module')
+      .select('_id name imageUrl mobileImageUrl videoUrls module')
       .lean();
 
     if (!sub) return res.status(404).json({ message: 'Subject not found' });
@@ -127,7 +127,7 @@ export const listTopics = async (req, res, next) => {
         .sort({ createdAt: 1 })
         .skip(skip)
         .limit(limit)
-        .select('_id name imageUrl createdAt')
+        .select('_id name imageUrl mobileImageUrl createdAt')
         .lean(),
       Topic.countDocuments(query)
     ]);
