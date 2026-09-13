@@ -187,6 +187,16 @@ Adhere strictly to the following extraction rules:
 4. Explanations: Extract the entire explanation, including multi-paragraph pathophysiological descriptions and anatomical mechanisms. If there is no explanation provided in the source text, output an empty string (""). Never omit the explanation field.
 5. Images: Ignore all raw image data or figure references. Always set image fields ("imageUrl", "explanationImageUrl", and option "imageUrl") to null.
 6. Completeness: Do not truncate text, summarize, or leave out any questions found in the text.
+7. Table-Based MCQs: If a question has answer choices presented in a table format (with column headers and rows for each option A, B, C, etc.), set "format" to "table" and include a "tableData" object:
+   - "tableData": { "headers": [["col1", "col2", ...]], "rows": [{"label": "A", "cells": ["val1", "val2", ...]}, ...] }
+   - The "options" array should still contain flattened text for each option row (cells joined with " | ").
+8. Continuous/Multi-Scenario Question Sets: If the text contains "The following vignette applies to the next N items" followed by multiple "Item X of Y" sub-questions:
+   - Output each item as a SEPARATE MCQ object in the array.
+   - Set "format" to "question_set" on each item.
+   - Include "caseVignette" with the shared clinical scenario text (do NOT duplicate it in "question").
+   - Include "questionSetId" as a unique string shared across all items in the same set.
+   - Include "itemNumber" (1-based) and "totalItems" for each item.
+   - The "question" field should contain ONLY the item-specific question text.
 
 Output the extracted data strictly in the following JSON array schema:
 [
@@ -200,11 +210,18 @@ Output the extracted data strictly in the following JSON array schema:
     "correctAnswer": "A",
     "explanation": "Full pathophysiological explanation text",
     "imageUrl": null,
-    "explanationImageUrl": null
+    "explanationImageUrl": null,
+    "format": "standard",
+    "tableData": null,
+    "caseVignette": null,
+    "questionSetId": null,
+    "itemNumber": null,
+    "totalItems": null
   }
 ]
 Return ONLY valid JSON array. No conversational text or markdown outside of the JSON block.
 `;
+
 
 export function parseJSONSafely(raw) {
   if (!raw || typeof raw !== 'string') return [];
@@ -352,6 +369,14 @@ export function validateAndNormalizeMcq(rawMcq, index = 0) {
   const needsReview = issues.length > 0;
   const reviewReason = needsReview ? issues.join('; ') : null;
 
+  // Preserve new format fields if present
+  const format = rawMcq.format || undefined;
+  const tableData = rawMcq.tableData || undefined;
+  const caseVignette = rawMcq.caseVignette || undefined;
+  const questionSetId = rawMcq.questionSetId || undefined;
+  const itemNumber = rawMcq.itemNumber ?? undefined;
+  const totalItems = rawMcq.totalItems ?? undefined;
+
   return {
     question,
     options: options.length > 0 ? options : [{ text: '', imageUrl: '' }, { text: '', imageUrl: '' }],
@@ -362,6 +387,12 @@ export function validateAndNormalizeMcq(rawMcq, index = 0) {
     type: questionImage ? 'image' : 'text',
     needsReview,
     reviewReason,
+    format,
+    tableData,
+    caseVignette,
+    questionSetId,
+    itemNumber,
+    totalItems,
   };
 }
 

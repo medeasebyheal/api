@@ -13,6 +13,12 @@ const mcqSchema = new mongoose.Schema(
     imageUrl: { type: String, trim: true },
     imageDescription: { type: String, trim: true },
     explanationImageUrl: { type: String, trim: true },
+    format: { type: String, enum: ['standard', 'table', 'question_set'], default: 'standard' },
+    tableData: { type: mongoose.Schema.Types.Mixed },
+    caseVignette: { type: String, default: '' },
+    questionSetId: { type: String, trim: true },
+    itemNumber: { type: Number },
+    totalItems: { type: Number },
   },
   { timestamps: true }
 );

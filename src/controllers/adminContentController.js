@@ -457,6 +457,12 @@ export const bulkCreateMcqs = async (req, res, next) => {
       type: m.imageUrl ? 'image' : (req.body.type || 'text'),
       imageUrl: m.imageUrl || undefined,
       explanationImageUrl: m.explanationImageUrl || undefined,
+      format: m.format || undefined,
+      tableData: m.tableData || undefined,
+      caseVignette: m.caseVignette || undefined,
+      questionSetId: m.questionSetId || undefined,
+      itemNumber: m.itemNumber ?? undefined,
+      totalItems: m.totalItems ?? undefined,
     }));
     const created = docsToInsert.length > 0 ? await Mcq.insertMany(docsToInsert) : [];
     res.status(201).json({ created: created.length, errors, partialBlockIndices: partialBlockIndices || [], mcqs: created, source: source || null, usage: usage || null });
@@ -1063,6 +1069,12 @@ export const bulkCreateProffJsmuPaperMcqs = async (req, res, next) => {
       type: m.imageUrl ? 'image' : (req.body.type || 'text'),
       imageUrl: m.imageUrl || undefined,
       explanationImageUrl: m.explanationImageUrl || undefined,
+      format: m.format || undefined,
+      tableData: m.tableData || undefined,
+      caseVignette: m.caseVignette || undefined,
+      questionSetId: m.questionSetId || undefined,
+      itemNumber: m.itemNumber ?? undefined,
+      totalItems: m.totalItems ?? undefined,
     }));
     const created = docsToInsert.length > 0 ? await ProffMcq.insertMany(docsToInsert) : [];
     res.status(201).json({ created: created.length, errors, partialBlockIndices: partialBlockIndices || [], mcqs: created, source: source || null, usage: usage || null });
@@ -1248,6 +1260,12 @@ export const bulkCreateProffOtherSubjectMcqs = async (req, res, next) => {
       type: m.imageUrl ? 'image' : (req.body.type || 'text'),
       imageUrl: m.imageUrl || undefined,
       explanationImageUrl: m.explanationImageUrl || undefined,
+      format: m.format || undefined,
+      tableData: m.tableData || undefined,
+      caseVignette: m.caseVignette || undefined,
+      questionSetId: m.questionSetId || undefined,
+      itemNumber: m.itemNumber ?? undefined,
+      totalItems: m.totalItems ?? undefined,
     }));
     const created = docsToInsert.length > 0 ? await ProffMcq.insertMany(docsToInsert) : [];
     res.status(201).json({ created: created.length, errors, partialBlockIndices: partialBlockIndices || [], mcqs: created, source: source || null, usage: usage || null });
