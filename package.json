@@ -16,6 +16,7 @@
     "seed:superadmin": "node scripts/seedSuperAdmin.js",
     "script:remove-fifth-option": "node scripts/removeFifthOptionFromMcqs.js",
     "activate-free-trial": "node scripts/activate-free-trial.js",
+    "seed:founders": "node scripts/seedFoundersPost.js",
     "test": "node --test tests/mcqBulkParser.test.js"
   },
   "dependencies": {
