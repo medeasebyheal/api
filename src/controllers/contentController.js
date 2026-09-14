@@ -24,7 +24,7 @@ export const listProff = async (req, res, next) => {
 
 export const listYears = async (req, res, next) => {
   try {
-    const years = await Year.find().sort({ createdAt: 1 }).select('_id name').lean();
+    const years = await Year.find().sort({ order: 1, createdAt: 1 }).select('_id name order').lean();
     res.json(years);
   } catch (err) {
     next(err);
@@ -33,7 +33,7 @@ export const listYears = async (req, res, next) => {
 
 export const listYearsWithModules = async (req, res, next) => {
   try {
-    const years = await Year.find().sort({ createdAt: 1 }).select('_id name').lean();
+    const years = await Year.find().sort({ order: 1, createdAt: 1 }).select('_id name order').lean();
     const yearIds = years.map((y) => y._id);
 
     const modules = await Module.find({ year: { $in: yearIds } })

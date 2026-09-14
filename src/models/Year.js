@@ -5,6 +5,7 @@ const yearSchema = new mongoose.Schema(
   {
     program: { type: mongoose.Schema.Types.ObjectId, ref: 'Program' },
     name: { type: String, required: true, trim: true },
+    order: { type: Number },
   },
   { timestamps: true }
 );

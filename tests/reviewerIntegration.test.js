@@ -4,7 +4,9 @@ import mongoose from 'mongoose';
 import 'dotenv/config';
 import { User } from '../src/models/User.js';
 import { Session } from '../src/models/Session.js';
-import { login } from '../src/controllers/authController.js';
+import { login, me } from '../src/controllers/authController.js';
+import { listYearsWithModules } from '../src/controllers/contentController.js';
+import { ensureReviewerAccount } from '../src/utils/reviewerInit.js';
 import { getReviewerEmail } from '../src/utils/access.js';
 
 describe('Google Play Reviewer Integration Tests', () => {
@@ -90,6 +92,8 @@ describe('Google Play Reviewer Integration Tests', () => {
     assert.equal(jsonResult.requires2FA, undefined, 'Must not require 2FA');
     assert.equal(jsonResult.user.isReviewer, true, 'User isReviewer flag must be true');
     assert.equal(jsonResult.user.email, reviewerEmail);
+    assert.ok(Array.isArray(jsonResult.user.packages), 'User packages must be returned');
+    assert.ok(jsonResult.user.packages.length >= 4, 'Reviewer must have curriculum packages assigned');
   });
 
   it('reviewer supports concurrent sessions across multiple devices without invalidation', async () => {
@@ -127,6 +131,78 @@ describe('Google Play Reviewer Integration Tests', () => {
     // Check DB: Both sessions should be valid
     const validSessions = await Session.find({ user: reviewerUser._id, valid: true });
     assert.equal(validSessions.length, 2, 'Both reviewer sessions should remain valid simultaneously');
+  });
+
+  it('reviewer receives all curriculum modules and mobile extraction resolves 19 assigned modules', async () => {
+    // 1. Simulate /api/auth/me called by mobile app on startup
+    let meResult = null;
+    const reqMe = {
+      user: reviewerUser,
+    };
+    const resMe = {
+      setHeader: () => {},
+      json: (data) => {
+        meResult = data;
+      },
+    };
+    await me(reqMe, resMe, () => {});
+
+    assert.ok(meResult && meResult.user, '/api/auth/me must return user');
+    const packages = meResult.user.packages || [];
+    assert.ok(packages.length >= 4, 'User packages must be populated with at least 4 packages');
+
+    // 2. Simulate mobile extraction of assignedModuleIds and fullYearPackages
+    const assignedModuleIds = new Set();
+    const fullYearPackages = new Set();
+    packages.forEach((up) => {
+      if (!up || up.status !== 'active') return;
+      const pkg = up.package;
+      if (!pkg) return;
+      if (pkg.type === 'year_full' && pkg.year != null) {
+        fullYearPackages.add(Number(pkg.year));
+      }
+      if (Array.isArray(pkg.moduleIds)) {
+        pkg.moduleIds.forEach((id) => {
+          const idStr = typeof id === 'object' && id != null ? String(id._id || id) : String(id);
+          if (idStr && idStr !== 'undefined') {
+            assignedModuleIds.add(idStr);
+          }
+        });
+      }
+    });
+
+    assert.equal(assignedModuleIds.size, 19, 'Reviewer must have all 19 unique module IDs assigned');
+    assert.ok(fullYearPackages.has(1) && fullYearPackages.has(2) && fullYearPackages.has(3), 'Full year packages 1, 2, 3 must be present');
+
+    // 3. Simulate contentService.getYearsWithModules()
+    let yearsData = null;
+    await listYearsWithModules({}, {
+      json: (data) => {
+        yearsData = data;
+      },
+    }, () => {});
+
+    assert.ok(Array.isArray(yearsData), 'listYearsWithModules must return an array');
+
+    // 4. Simulate mobile dashboard assignedYearsWithModules filter
+    const assignedYearsWithModules = yearsData
+      .map((year, idx) => {
+        const yearNumber = year.order ?? (idx + 1);
+        const isFullYearAssigned = fullYearPackages.has(yearNumber);
+        const assignedMods = (year.modules || []).filter((mod) => {
+          const modId = String(mod._id);
+          return assignedModuleIds.has(modId) || isFullYearAssigned;
+        });
+        return {
+          _id: year._id,
+          name: year.name,
+          modules: assignedMods,
+        };
+      })
+      .filter((year) => year.modules.length > 0);
+
+    const totalAssignedModules = assignedYearsWithModules.reduce((acc, y) => acc + y.modules.length, 0);
+    assert.equal(totalAssignedModules, 19, 'Mobile dashboard must resolve exactly 19 assigned modules for reviewer');
   });
 
   it('regular student login on a new unknown device requires 2FA', async () => {
