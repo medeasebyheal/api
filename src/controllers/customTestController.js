@@ -6,7 +6,7 @@ import { Mcq } from '../models/Mcq.js';
 import { UserPackage } from '../models/UserPackage.js';
 import { User } from '../models/User.js';
 import mongoose from 'mongoose';
-import { canAccessModule, canAccessTopic } from '../utils/access.js';
+import { canAccessModule, canAccessTopic, isReviewerUser } from '../utils/access.js';
 import { normalizeMcq } from '../utils/mcqUtils.js';
 
 // Fisher-Yates array shuffle
@@ -26,13 +26,14 @@ export const getAccessibleTopics = async (req, res, next) => {
   try {
     const userId = req.user._id;
     const isUserAdmin = req.user.role === 'admin' || req.user.role === 'superadmin';
+    const isReviewer = await isReviewerUser(req.user);
 
     // 1. Fetch all modules
     const modules = await Module.find().sort({ createdAt: 1 }).select('_id name description imageUrl mobileImageUrl year').lean();
 
     // 2. Filter accessible modules efficiently in 1 batch query instead of N sequential loop queries
     let accessibleModules = [];
-    if (isUserAdmin) {
+    if (isUserAdmin || isReviewer) {
       accessibleModules = modules;
     } else {
       const accessibleModuleSet = new Set();
@@ -154,6 +155,7 @@ export const generateCustomTest = async (req, res, next) => {
   try {
     const userId = req.user._id;
     const isUserAdmin = req.user.role === 'admin' || req.user.role === 'superadmin';
+    const isReviewer = await isReviewerUser(req.user);
     const { title, requestedCount, distributionMode, selectedTopics } = req.body;
 
     if (!requestedCount || requestedCount <= 0) {
@@ -167,7 +169,7 @@ export const generateCustomTest = async (req, res, next) => {
     const topicObjIds = selectedTopics.map((t) => new mongoose.Types.ObjectId(t.topicId || t._id));
 
     // 1. Verify student access to selected topics in 1 batch query instead of sequential loop queries
-    if (!isUserAdmin) {
+    if (!isUserAdmin && !isReviewer) {
       const accessibleModuleSet = new Set();
       if (req.user.activePlanId) {
         const userDoc = await User.findById(userId).populate({ path: 'activePlanId' }).lean();

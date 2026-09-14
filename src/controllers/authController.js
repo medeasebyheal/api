@@ -10,6 +10,7 @@ import { uploadToCloudinary } from '../config/cloudinary.js';
 import { Session } from '../models/Session.js';
 import { PasswordResetToken } from '../models/PasswordResetToken.js';
 import { sendPasswordResetEmail } from '../utils/email.js';
+import { getReviewerEmail } from '../utils/access.js';
 
 const signToken = (userId, sid) =>
   jwt.sign(sid ? { userId, sid } : { userId }, process.env.JWT_SECRET, { expiresIn: process.env.JWT_EXPIRES_IN || '7d' });
@@ -151,8 +152,11 @@ export const login = async (req, res, next) => {
       return res.status(401).json({ message: 'Invalid email or password' });
     }
 
-    // 2FA / NEW DEVICE EMAIL VERIFICATION CHECK
-    if (user.role === 'student' && deviceId) {
+    const reviewerEmail = getReviewerEmail();
+    const isReviewer = (user.isReviewer === true || (user.email || '').toLowerCase().trim() === reviewerEmail) && (user.email || '').toLowerCase().trim() === reviewerEmail;
+
+    // 2FA / NEW DEVICE EMAIL VERIFICATION CHECK (Skipped exclusively for dedicated Google Play reviewer account)
+    if (user.role === 'student' && deviceId && !isReviewer) {
       const isTrusted = (user.trustedDevices || []).some(d => d.deviceId === deviceId);
       if (!isTrusted) {
         const otp = generateOtp(6);
@@ -181,8 +185,20 @@ export const login = async (req, res, next) => {
       ).catch(() => { });
     }
 
-    // For students, invalidate previous sessions BEFORE creating new session
-    if (user.role === 'student') {
+    // Auto-record reviewer's device in trustedDevices so device records stay clean
+    if (isReviewer && deviceId) {
+      const isTrusted = (user.trustedDevices || []).some(d => d.deviceId === deviceId);
+      if (!isTrusted) {
+        User.updateOne(
+          { _id: user._id },
+          { $push: { trustedDevices: { deviceId, name: deviceName || 'Google Play Review Device', lastUsedAt: new Date() } } }
+        ).catch(() => { });
+      }
+    }
+
+    // For normal students, invalidate previous sessions BEFORE creating new session.
+    // For reviewer account, preserve multi-session validity so automated Google Play test bots running concurrently do not log each other out.
+    if (user.role === 'student' && !isReviewer) {
       await Session.updateMany({ user: user._id }, { valid: false }).catch(() => { });
     }
 

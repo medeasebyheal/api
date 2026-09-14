@@ -9,6 +9,27 @@ import { Package } from '../models/Package.js';
 
 const isDev = process.env.NODE_ENV === 'development';
 
+export const getReviewerEmail = () => (process.env.REVIEWER_EMAIL || 'playreview@medeasebyheal.com').toLowerCase().trim();
+
+export async function isReviewerUser(userOrId) {
+  if (!userOrId) return false;
+  const reviewerEmail = getReviewerEmail();
+
+  if (typeof userOrId === 'object') {
+    const email = (userOrId.email || '').toLowerCase().trim();
+    if (email === reviewerEmail || userOrId.isReviewer === true) return true;
+    if (userOrId.isReviewer === false && email && email !== reviewerEmail) return false;
+    if (userOrId._id && !email && userOrId.isReviewer === undefined) {
+      const user = await User.findById(userOrId._id).select('email isReviewer').lean().catch(() => null);
+      return Boolean(user && ((user.email || '').toLowerCase().trim() === reviewerEmail || user.isReviewer === true));
+    }
+    return false;
+  }
+
+  const user = await User.findById(userOrId).select('email isReviewer').lean().catch(() => null);
+  return Boolean(user && ((user.email || '').toLowerCase().trim() === reviewerEmail || user.isReviewer === true));
+}
+
 /** Return first-topic IDs (by createdAt) for a single module's subjects. */
 export async function getFirstTopicsForModule(moduleId) {
   if (!moduleId) return [];
@@ -63,6 +84,7 @@ async function canAccessModuleByPlan(userId, moduleId) {
 
 export async function canAccessTopic(userId, topicId, topicDoc = null) {
   if (isDev) return { allowed: true };
+  if (await isReviewerUser(userId)) return { allowed: true };
   const topic = topicDoc || await Topic.findById(topicId).populate({ path: 'subject', populate: { path: 'module' } }).lean();
   if (!topic) return { allowed: false, reason: 'Topic not found' };
   const moduleId = topic.subject?.module?._id || topic.subject?.module;
@@ -89,6 +111,7 @@ export async function canAccessTopic(userId, topicId, topicDoc = null) {
 
 export async function canAccessTopicWithFreeTrial(user, topicId) {
   if (isDev) return { allowed: true, freeTrial: true };
+  if (await isReviewerUser(user)) return { allowed: true, freeTrial: false };
   // If user already used freeTrial earlier (legacy flag), allow only that topic
   if (user.freeTrialUsed) {
     return user.freeTrialUsed.toString() === topicId.toString()
@@ -153,6 +176,7 @@ export async function canAccessTopicWithFreeTrial(user, topicId) {
 
 export async function canAccessModule(userId, moduleId) {
   if (isDev) return { allowed: true };
+  if (await isReviewerUser(userId)) return { allowed: true };
   const byPlan = await canAccessModuleByPlan(userId, moduleId);
   if (byPlan) return { allowed: true };
   const userPackages = await UserPackage.find({ user: userId, status: 'active' }).populate('package').lean();
@@ -173,6 +197,7 @@ export async function canAccessModule(userId, moduleId) {
 
 export async function canAccessProff(userId) {
   if (isDev) return { allowed: true };
+  if (await isReviewerUser(userId)) return { allowed: true };
   const user = await User.findById(userId).populate({ path: 'activePlanId' }).lean();
   const plan = user?.activePlanId;
   if (plan && plan.proffPapers && plan.proffPapers.length > 0) {

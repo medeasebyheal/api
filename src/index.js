@@ -22,6 +22,7 @@ import pdfRoutes from './routes/pdfRoutes.js';
 import enrollmentRoutes from './routes/enrollmentRoutes.js';
 import announcementRoutes from './routes/announcementRoutes.js';
 import founderPostRoutes from './routes/founderPostRoutes.js';
+import { ensureReviewerAccount } from './utils/reviewerInit.js';
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -147,6 +148,7 @@ app.use(async (req, _res, next) => {
   if (req.method === 'OPTIONS') return next();
   try {
     await connectDB();
+    ensureReviewerAccount().catch((err) => console.error('[ReviewerAccount]', err.message));
     next();
   } catch (err) {
     next(err);

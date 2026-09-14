@@ -17,6 +17,8 @@
     "script:remove-fifth-option": "node scripts/removeFifthOptionFromMcqs.js",
     "activate-free-trial": "node scripts/activate-free-trial.js",
     "seed:founders": "node scripts/seedFoundersPost.js",
+    "seed:reviewer": "node scripts/seedReviewerAccount.js",
+    "test:reviewer": "node --test tests/reviewerAccount.test.js tests/reviewerIntegration.test.js",
     "test": "node --test tests/mcqBulkParser.test.js"
   },
   "dependencies": {
