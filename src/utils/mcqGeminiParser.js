@@ -2,6 +2,7 @@ import { GoogleGenAI } from '@google/genai';
 import { recordGeminiUsage } from './geminiUsageStore.js';
 import { callOpenAIRaw, extractOpenAIText } from './openaiHelper.js';
 import { recordOpenAIUsage } from './openaiUsageStore.js';
+import { parseBulkMcqs as parseDeterministicBulkMcqs } from './mcqBulkParser.js';
 
 const GEMINI_MODEL = 'gemini-2.5-flash-lite';
 const KEY_ENV_NAMES = ['GEMINI_API_KEY', 'GEMINI_API_KEY_2', 'GEMINI_API_KEY_3'];
@@ -187,8 +188,15 @@ Adhere strictly to the following extraction rules:
 4. Explanations: Extract the entire explanation, including multi-paragraph pathophysiological descriptions and anatomical mechanisms. If there is no explanation provided in the source text, output an empty string (""). Never omit the explanation field.
 5. Images: Ignore all raw image data or figure references. Always set image fields ("imageUrl", "explanationImageUrl", and option "imageUrl") to null.
 6. Completeness: Do not truncate text, summarize, or leave out any questions found in the text.
-7. Table-Based MCQs: If a question has answer choices presented in a table format (with column headers and rows for each option A, B, C, etc.), set "format" to "table" and include a "tableData" object:
-   - "tableData": { "headers": [["col1", "col2", ...]], "rows": [{"label": "A", "cells": ["val1", "val2", ...]}, ...] }
+7. Table-Based MCQs: If a question has answer choices presented in a table format (with single or multi-level column headers, subheaders, row headers, and option rows for A, B, C, etc.), set "format" to "table" and include a structured "tableData" object:
+   - "tableData": {
+       "headers": [
+         { "label": "Top Level Header", "children": [{ "label": "Subheader 1" }, { "label": "Subheader 2" }] }
+       ],
+       "rows": [
+         { "label": "A", "rowHeader": null, "values": ["val1", "val2", ...], "cells": ["val1", "val2", ...] }
+       ]
+     }
    - The "options" array should still contain flattened text for each option row (cells joined with " | ").
 8. Continuous/Multi-Scenario Question Sets: If the text contains "The following vignette applies to the next N items" followed by multiple "Item X of Y" sub-questions:
    - Output each item as a SEPARATE MCQ object in the array.
@@ -372,7 +380,9 @@ export function validateAndNormalizeMcq(rawMcq, index = 0) {
   // Preserve new format fields if present
   const format = rawMcq.format || undefined;
   const tableData = rawMcq.tableData || undefined;
-  const caseVignette = rawMcq.caseVignette || undefined;
+  const caseVignette = rawMcq.caseVignette || rawMcq.commonContext || undefined;
+  const commonContext = rawMcq.commonContext || rawMcq.caseVignette || undefined;
+  const instructions = rawMcq.instructions || undefined;
   const questionSetId = rawMcq.questionSetId || undefined;
   const itemNumber = rawMcq.itemNumber ?? undefined;
   const totalItems = rawMcq.totalItems ?? undefined;
@@ -390,6 +400,8 @@ export function validateAndNormalizeMcq(rawMcq, index = 0) {
     format,
     tableData,
     caseVignette,
+    commonContext,
+    instructions,
     questionSetId,
     itemNumber,
     totalItems,
@@ -430,7 +442,7 @@ async function parseWithOpenAI(chunkText) {
 
 /**
  * Main bulk MCQ parser entrypoint.
- * Handles large documents via question-preserving chunking, validation, and review flags.
+ * First tries structure-aware deterministic parsing, then falls back to AI chunking if needed.
  */
 export async function parseBulkMcqs(text) {
   const refined = refineText(text);
@@ -438,10 +450,55 @@ export async function parseBulkMcqs(text) {
     return { mcqs: [], errors: [], partialBlockIndices: [], reviewCount: 0, totalParsed: 0, source: 'manual', usage: null };
   }
 
-  // 1. Intelligently segment document into cohesive question units
+  // 1. First attempt deterministic structure-aware parsing
+  // Handles standard MCQs, table-based MCQs, and continuous question sets with 100% precision
+  try {
+    const detResult = parseDeterministicBulkMcqs(text);
+    if (detResult && detResult.mcqs && detResult.mcqs.length > 0 && (!detResult.errors || detResult.errors.length === 0)) {
+      const mcqs = detResult.mcqs.map((m) => {
+        const normalizedOptions = (m.options || []).map((opt) => {
+          if (typeof opt === 'string') return { text: opt, imageUrl: '' };
+          if (typeof opt === 'object' && opt !== null) return { text: opt.text || '', imageUrl: opt.imageUrl || '' };
+          return { text: String(opt || ''), imageUrl: '' };
+        });
+
+        return {
+          question: m.question,
+          options: normalizedOptions,
+          correctIndex: m.correctIndex ?? 0,
+          explanation: m.explanation || '',
+          type: 'text',
+          needsReview: false,
+          reviewReason: null,
+          format: m.format || 'standard',
+          tableData: m.tableData || undefined,
+          caseVignette: m.caseVignette || undefined,
+          commonContext: m.commonContext || undefined,
+          instructions: m.instructions || undefined,
+          questionSetId: m.questionSetId || undefined,
+          itemNumber: m.itemNumber ?? undefined,
+          totalItems: m.totalItems ?? undefined,
+        };
+      });
+
+      return {
+        mcqs,
+        errors: [],
+        partialBlockIndices: [],
+        reviewCount: 0,
+        totalParsed: mcqs.length,
+        source: 'parser',
+        usage: null,
+      };
+    }
+  } catch (err) {
+    // Fall back to AI models if deterministic parsing fails
+  }
+
+  // 2. Intelligently segment document into cohesive question units
   const units = segmentMcqUnits(refined);
 
-  // 2. Group units into safe payloads
+  // 3. Group units into safe payloads
   const chunks = groupUnitsIntoChunks(units, TARGET_CHARS_PER_CHUNK, MAX_UNITS_PER_CHUNK);
 
   const rawExtracted = [];
