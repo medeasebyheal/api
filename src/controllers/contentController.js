@@ -4,6 +4,7 @@ import { Subject } from '../models/Subject.js';
 import { Topic } from '../models/Topic.js';
 import { TopicResource } from '../models/TopicResource.js';
 import { SubjectResource } from '../models/SubjectResource.js';
+import { ModuleResource } from '../models/ModuleResource.js';
 import { OneShotLecture } from '../models/OneShotLecture.js';
 import { Ospe } from '../models/Ospe.js';
 import { User } from '../models/User.js';
@@ -12,6 +13,7 @@ import { Mcq } from '../models/Mcq.js';
 import { CompletedTopic } from '../models/CompletedTopic.js';
 import mongoose from 'mongoose';
 import { canAccessTopic, canAccessTopicWithFreeTrial, canAccessModule } from '../utils/access.js';
+import { isMobileClient } from '../utils/clientPlatform.js';
 
 export const listProff = async (req, res, next) => {
   try {
@@ -297,7 +299,12 @@ export const listTopicResources = async (req, res, next) => {
       return res.status(404).json({ message: 'Topic not found' });
     }
 
-    const resources = await TopicResource.find({ topic: req.params.topicId })
+    const filter = { topic: req.params.topicId };
+    if (!isMobileClient(req)) {
+      filter.mobileOnly = { $ne: true };
+    }
+
+    const resources = await TopicResource.find(filter)
       .sort({ createdAt: 1 })
       .lean();
 
@@ -313,7 +320,33 @@ export const listSubjectResources = async (req, res, next) => {
       return res.status(404).json({ message: 'Subject not found' });
     }
 
-    const resources = await SubjectResource.find({ subject: req.params.subjectId })
+    const filter = { subject: req.params.subjectId };
+    if (!isMobileClient(req)) {
+      filter.mobileOnly = { $ne: true };
+    }
+
+    const resources = await SubjectResource.find(filter)
+      .sort({ createdAt: 1 })
+      .lean();
+
+    res.json(resources);
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const listModuleResources = async (req, res, next) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.moduleId)) {
+      return res.status(404).json({ message: 'Module not found' });
+    }
+
+    const filter = { module: req.params.moduleId };
+    if (!isMobileClient(req)) {
+      filter.mobileOnly = { $ne: true };
+    }
+
+    const resources = await ModuleResource.find(filter)
       .sort({ createdAt: 1 })
       .lean();
 

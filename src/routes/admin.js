@@ -103,6 +103,11 @@ router.post('/subjects/:subjectId/resources', uploadPdf.single('file'), admin.cr
 router.put('/subjects/:subjectId/resources/:resourceId', admin.updateSubjectResource);
 router.delete('/subjects/:subjectId/resources/:resourceId', admin.deleteSubjectResource);
 
+router.get('/modules/:moduleId/resources', admin.listModuleResources);
+router.post('/modules/:moduleId/resources', uploadPdf.single('file'), admin.createModuleResource);
+router.put('/modules/:moduleId/resources/:resourceId', admin.updateModuleResource);
+router.delete('/modules/:moduleId/resources/:resourceId', admin.deleteModuleResource);
+
 router.get('/modules/:moduleId/ospes', admin.listOspes);
 router.post('/modules/:moduleId/ospes', admin.createOspe);
 router.post('/modules/:moduleId/ospes/copy', admin.copyModuleOspes);

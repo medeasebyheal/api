@@ -7,6 +7,7 @@ import { Mcq } from '../models/Mcq.js';
 import { OneShotLecture } from '../models/OneShotLecture.js';
 import { TopicResource } from '../models/TopicResource.js';
 import { SubjectResource } from '../models/SubjectResource.js';
+import { ModuleResource } from '../models/ModuleResource.js';
 import { deleteR2Object } from '../config/r2.js';
 import { Ospe } from '../models/Ospe.js';
 import { ProffStructure } from '../models/ProffStructure.js';
@@ -170,6 +171,7 @@ export const deleteModule = async (req, res, next) => {
   try {
     const mod = await Module.findByIdAndUpdate(req.params.id, softDeleteSet, { new: true });
     if (!mod) return res.status(404).json({ message: 'Module not found' });
+    await ModuleResource.updateMany({ module: mod._id }, softDeleteSet);
     res.json({ message: 'Deleted' });
   } catch (err) {
     next(err);
@@ -559,7 +561,7 @@ export const listTopicResources = async (req, res, next) => {
 };
 export const createTopicResource = async (req, res, next) => {
   try {
-    const { type, title, url: bodyUrl } = req.body || {};
+    const { type, title, url: bodyUrl, mobileOnly } = req.body || {};
     if (!type || !title) return res.status(400).json({ message: 'type and title required' });
     if (type !== 'pdf' && type !== 'link') return res.status(400).json({ message: 'type must be pdf or link' });
 
@@ -578,6 +580,7 @@ export const createTopicResource = async (req, res, next) => {
       title: title.trim(),
       url,
       storageProvider: isExternal ? 'external' : 'r2',
+      mobileOnly: Boolean(mobileOnly),
     });
     res.status(201).json(resource);
   } catch (err) {
@@ -588,7 +591,7 @@ export const updateTopicResource = async (req, res, next) => {
   try {
     const resource = await TopicResource.findOne({ _id: req.params.resourceId, topic: req.params.topicId });
     if (!resource) return res.status(404).json({ message: 'Topic resource not found' });
-    const { title, url } = req.body || {};
+    const { title, url, mobileOnly } = req.body || {};
     if (title != null) resource.title = title.trim();
     if (url != null) {
       resource.url = url.trim();
@@ -596,6 +599,9 @@ export const updateTopicResource = async (req, res, next) => {
         resource.storageProvider = 'external';
         resource.r2Key = undefined;
       }
+    }
+    if (mobileOnly !== undefined) {
+      resource.mobileOnly = Boolean(mobileOnly);
     }
     await resource.save();
     res.json(resource);
@@ -637,7 +643,7 @@ export const listSubjectResources = async (req, res, next) => {
 };
 export const createSubjectResource = async (req, res, next) => {
   try {
-    const { type, title, url: bodyUrl } = req.body || {};
+    const { type, title, url: bodyUrl, mobileOnly } = req.body || {};
     if (!type || !title) return res.status(400).json({ message: 'type and title required' });
     if (type !== 'pdf' && type !== 'link') return res.status(400).json({ message: 'type must be pdf or link' });
 
@@ -656,6 +662,7 @@ export const createSubjectResource = async (req, res, next) => {
       title: title.trim(),
       url,
       storageProvider: isExternal ? 'external' : 'r2',
+      mobileOnly: Boolean(mobileOnly),
     });
     res.status(201).json(resource);
   } catch (err) {
@@ -666,7 +673,7 @@ export const updateSubjectResource = async (req, res, next) => {
   try {
     const resource = await SubjectResource.findOne({ _id: req.params.resourceId, subject: req.params.subjectId });
     if (!resource) return res.status(404).json({ message: 'Subject resource not found' });
-    const { title, url } = req.body || {};
+    const { title, url, mobileOnly } = req.body || {};
     if (title != null) resource.title = title.trim();
     if (url != null) {
       resource.url = url.trim();
@@ -674,6 +681,9 @@ export const updateSubjectResource = async (req, res, next) => {
         resource.storageProvider = 'external';
         resource.r2Key = undefined;
       }
+    }
+    if (mobileOnly !== undefined) {
+      resource.mobileOnly = Boolean(mobileOnly);
     }
     await resource.save();
     res.json(resource);
@@ -685,6 +695,88 @@ export const deleteSubjectResource = async (req, res, next) => {
   try {
     const resource = await SubjectResource.findOne({ _id: req.params.resourceId, subject: req.params.subjectId });
     if (!resource) return res.status(404).json({ message: 'Subject resource not found' });
+
+    if (resource.r2Key || (resource.storageProvider === 'r2' && resource.url?.startsWith('pdfs/'))) {
+      const key = resource.r2Key || resource.url;
+      try {
+        await deleteR2Object({ key });
+      } catch (r2Err) {
+        console.error('Failed to delete object from Cloudflare R2:', r2Err);
+        return res.status(500).json({ message: 'Failed to delete PDF from Cloudflare R2. Database record preserved.' });
+      }
+    }
+
+    resource.deleted = true;
+    await resource.save();
+    res.json({ message: 'Deleted' });
+  } catch (err) {
+    next(err);
+  }
+};
+
+// Module Resources (PDF upload + link)
+export const listModuleResources = async (req, res, next) => {
+  try {
+    const resources = await ModuleResource.find({ module: req.params.moduleId }).sort({ createdAt: 1 }).lean();
+    res.json(resources);
+  } catch (err) {
+    next(err);
+  }
+};
+export const createModuleResource = async (req, res, next) => {
+  try {
+    const { type, title, url: bodyUrl, mobileOnly } = req.body || {};
+    if (!type || !title) return res.status(400).json({ message: 'type and title required' });
+    if (type !== 'pdf' && type !== 'link') return res.status(400).json({ message: 'type must be pdf or link' });
+
+    let url = bodyUrl && bodyUrl.trim();
+    if (type === 'pdf' && req.file?.buffer) {
+      const { uploadRawToCloudinary } = await import('../config/cloudinary.js');
+      const result = await uploadRawToCloudinary(req.file.buffer, 'medease/module-resources');
+      url = result.secure_url;
+    }
+    if (!url) return res.status(400).json({ message: type === 'pdf' ? 'PDF file or url required' : 'url required for link' });
+
+    const isExternal = typeof url === 'string' && (url.startsWith('http://') || url.startsWith('https://'));
+    const resource = await ModuleResource.create({
+      module: req.params.moduleId,
+      type,
+      title: title.trim(),
+      url,
+      storageProvider: isExternal ? 'external' : 'r2',
+      mobileOnly: Boolean(mobileOnly),
+    });
+    res.status(201).json(resource);
+  } catch (err) {
+    next(err);
+  }
+};
+export const updateModuleResource = async (req, res, next) => {
+  try {
+    const resource = await ModuleResource.findOne({ _id: req.params.resourceId, module: req.params.moduleId });
+    if (!resource) return res.status(404).json({ message: 'Module resource not found' });
+    const { title, url, mobileOnly } = req.body || {};
+    if (title != null) resource.title = title.trim();
+    if (url != null) {
+      resource.url = url.trim();
+      if (url.trim().startsWith('http://') || url.trim().startsWith('https://')) {
+        resource.storageProvider = 'external';
+        resource.r2Key = undefined;
+      }
+    }
+    if (mobileOnly !== undefined) {
+      resource.mobileOnly = Boolean(mobileOnly);
+    }
+    await resource.save();
+    res.json(resource);
+  } catch (err) {
+    next(err);
+  }
+};
+export const deleteModuleResource = async (req, res, next) => {
+  try {
+    const resource = await ModuleResource.findOne({ _id: req.params.resourceId, module: req.params.moduleId });
+    if (!resource) return res.status(404).json({ message: 'Module resource not found' });
 
     if (resource.r2Key || (resource.storageProvider === 'r2' && resource.url?.startsWith('pdfs/'))) {
       const key = resource.r2Key || resource.url;
@@ -1899,6 +1991,12 @@ export const duplicateModule = async (req, res, next) => {
       });
     }
 
+    // 4. Clone Module Resources
+    const modResources = await ModuleResource.find({ module: originalMod._id, deleted: { $ne: true } }).lean();
+    for (const res of modResources) {
+      await ModuleResource.create({ ...res, _id: undefined, module: newMod._id, createdAt: undefined, updatedAt: undefined });
+    }
+
     res.status(201).json(newMod);
   } catch (err) {
     next(err);
@@ -1965,6 +2063,12 @@ export const copySubject = async (req, res, next) => {
       for (const res of resources) {
         await TopicResource.create({ ...res, _id: undefined, topic: newTop._id, createdAt: undefined, updatedAt: undefined });
       }
+    }
+
+    // Clone Subject Resources
+    const subResources = await SubjectResource.find({ subject: originalSub._id, deleted: { $ne: true } }).lean();
+    for (const res of subResources) {
+      await SubjectResource.create({ ...res, _id: undefined, subject: newSub._id, createdAt: undefined, updatedAt: undefined });
     }
 
     res.status(201).json(newSub);

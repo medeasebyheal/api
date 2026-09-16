@@ -5,6 +5,7 @@ import { TopicResource } from '../models/TopicResource.js';
 import { canAccessTopic, canAccessTopicWithFreeTrial } from '../utils/access.js';
 import { getGoogleDrivePreviewUrl, extractGoogleDriveFileId } from '../utils/driveUtils.js';
 import { generatePresignedViewUrl } from '../config/r2.js';
+import { isMobileClient } from '../utils/clientPlatform.js';
 
 /**
  * Controller to fetch notes for a specific course and lesson.
@@ -71,6 +72,13 @@ export const getNotes = async (req, res, next) => {
     if (resourceId) {
       const resource = await TopicResource.findById(resourceId).lean();
       if (resource) {
+        if (resource.mobileOnly && !isMobileClient(req) && req.user.role !== 'admin' && req.user.role !== 'superadmin') {
+          return res.status(403).json({
+            success: false,
+            message: 'This resource is available only on the MedEase mobile app.',
+            isMobileOnly: true,
+          });
+        }
         noteTitle = resource.title || noteTitle;
         if (resource.r2Key || resource.storageProvider === 'r2' || resource.url?.startsWith('pdfs/')) {
           const key = resource.r2Key || resource.url;

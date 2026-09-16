@@ -19,7 +19,8 @@
     "seed:founders": "node scripts/seedFoundersPost.js",
     "seed:reviewer": "node scripts/seedReviewerAccount.js",
     "test:reviewer": "node --test tests/reviewerAccount.test.js tests/reviewerIntegration.test.js",
-    "test": "node --test tests/mcqBulkParser.test.js"
+    "test:mobile-only": "node --test tests/mobileOnlyResources.test.js",
+    "test": "node --test tests/mcqBulkParser.test.js tests/mobileOnlyResources.test.js"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1114.0",

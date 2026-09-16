@@ -1,37 +1,41 @@
 import crypto from 'crypto';
 import mongoose from 'mongoose';
+import { Module } from '../models/Module.js';
 import { Subject } from '../models/Subject.js';
 import { Topic } from '../models/Topic.js';
 import { TopicResource } from '../models/TopicResource.js';
 import { SubjectResource } from '../models/SubjectResource.js';
+import { ModuleResource } from '../models/ModuleResource.js';
 import {
   generatePresignedUploadUrl,
   generatePresignedViewUrl,
   checkR2ObjectExists,
   deleteR2Object,
 } from '../config/r2.js';
-import { canAccessTopic, canAccessTopicWithFreeTrial } from '../utils/access.js';
+import { canAccessTopic, canAccessTopicWithFreeTrial, canAccessModule } from '../utils/access.js';
+import { isMobileClient } from '../utils/clientPlatform.js';
 
 const MAX_PDF_SIZE_BYTES = 101 * 1024 * 1024; // 101 MB limit
 
 /**
  * Generate a short-lived presigned PUT URL for browser to upload PDF directly to R2.
- * Supports both Topic-level and Subject-level PDF uploads.
+ * Supports Module-level, Topic-level, and Subject-level PDF uploads.
  * POST /api/pdfs/upload-url
  */
 export const getUploadUrl = async (req, res, next) => {
   try {
-    const { subjectId, topicId, fileName, fileSize, contentType, title } = req.body || {};
+    const { moduleId, subjectId, topicId, fileName, fileSize, contentType, title } = req.body || {};
 
-    // 1. Validate basic inputs
-    if (!subjectId || !mongoose.Types.ObjectId.isValid(subjectId)) {
-      return res.status(400).json({ message: 'Valid subjectId is required' });
+    // 1. Validate basic inputs: must have at least moduleId or subjectId
+    if ((!moduleId || !mongoose.Types.ObjectId.isValid(moduleId)) && (!subjectId || !mongoose.Types.ObjectId.isValid(subjectId))) {
+      return res.status(400).json({ message: 'Valid moduleId or subjectId is required' });
     }
     if (!fileName || typeof fileName !== 'string') {
       return res.status(400).json({ message: 'fileName is required' });
     }
 
     const hasTopicId = topicId && mongoose.Types.ObjectId.isValid(topicId);
+    const isModuleUpload = !!moduleId && !subjectId;
 
     // 2. Validate PDF format and MIME type
     const isPdfExtension = fileName.toLowerCase().endsWith('.pdf');
@@ -49,28 +53,41 @@ export const getUploadUrl = async (req, res, next) => {
       return res.status(400).json({ message: 'File size exceeds maximum allowed limit of 101 MB.' });
     }
 
-    // 4. Validate subject (and topic if provided)
-    const subject = await Subject.findById(subjectId).lean();
-    if (!subject) {
-      return res.status(404).json({ message: 'Subject not found' });
+    // 4. Validate entity
+    if (isModuleUpload) {
+      const mod = await Module.findById(moduleId).lean();
+      if (!mod) {
+        return res.status(404).json({ message: 'Module not found' });
+      }
+    } else {
+      const subject = await Subject.findById(subjectId).lean();
+      if (!subject) {
+        return res.status(404).json({ message: 'Subject not found' });
+      }
+
+      if (hasTopicId) {
+        const topic = await Topic.findById(topicId).lean();
+        if (!topic) {
+          return res.status(404).json({ message: 'Topic not found' });
+        }
+        if (String(topic.subject) !== String(subjectId)) {
+          return res.status(400).json({ message: 'Selected topic does not belong to the selected subject' });
+        }
+      }
     }
 
-    if (hasTopicId) {
-      const topic = await Topic.findById(topicId).lean();
-      if (!topic) {
-        return res.status(404).json({ message: 'Topic not found' });
-      }
-      if (String(topic.subject) !== String(subjectId)) {
-        return res.status(400).json({ message: 'Selected topic does not belong to the selected subject' });
-      }
-    }
-
-    // 5. Generate secure unique R2 key: pdfs/{subjectId}/{topicId|subject-level}/{uuid}.pdf
+    // 5. Generate secure unique R2 key
     const uuid = crypto.randomUUID();
     const cleanFileName = fileName.replace(/[^a-zA-Z0-9.-]/g, '_').toLowerCase();
     const safeName = cleanFileName.endsWith('.pdf') ? cleanFileName : `${cleanFileName}.pdf`;
-    const targetFolder = hasTopicId ? topicId : 'subject-level';
-    const r2Key = `pdfs/${subjectId}/${targetFolder}/${uuid}-${safeName}`;
+    
+    let r2Key;
+    if (isModuleUpload) {
+      r2Key = `pdfs/modules/${moduleId}/${uuid}-${safeName}`;
+    } else {
+      const targetFolder = hasTopicId ? topicId : 'subject-level';
+      r2Key = `pdfs/${subjectId}/${targetFolder}/${uuid}-${safeName}`;
+    }
 
     // 6. Generate presigned PUT URL (valid for 15 minutes)
     const uploadUrl = await generatePresignedUploadUrl({
@@ -83,7 +100,8 @@ export const getUploadUrl = async (req, res, next) => {
       success: true,
       uploadUrl,
       r2Key,
-      subjectId,
+      moduleId: isModuleUpload ? moduleId : null,
+      subjectId: isModuleUpload ? null : subjectId,
       topicId: hasTopicId ? topicId : null,
       title: (title || fileName.replace(/\.pdf$/i, '')).trim(),
       fileName,
@@ -97,23 +115,24 @@ export const getUploadUrl = async (req, res, next) => {
 /**
  * Confirm PDF upload after browser successfully uploads file directly to R2.
  * Validates R2 object existence via HeadObject before creating MongoDB record.
- * Supports both TopicResource and SubjectResource metadata creation.
+ * Supports ModuleResource, TopicResource, and SubjectResource metadata creation.
  * POST /api/pdfs/confirm
  */
 export const confirmUpload = async (req, res, next) => {
   try {
-    const { r2Key, subjectId, topicId, title, fileName, fileSize, contentType } = req.body || {};
+    const { r2Key, moduleId, subjectId, topicId, title, fileName, fileSize, contentType, mobileOnly } = req.body || {};
 
     if (!r2Key || typeof r2Key !== 'string' || !r2Key.startsWith('pdfs/')) {
       return res.status(400).json({ message: 'Invalid or missing r2Key' });
     }
-    if (!subjectId || !mongoose.Types.ObjectId.isValid(subjectId)) {
-      return res.status(400).json({ message: 'Valid subjectId is required' });
+    if ((!moduleId || !mongoose.Types.ObjectId.isValid(moduleId)) && (!subjectId || !mongoose.Types.ObjectId.isValid(subjectId))) {
+      return res.status(400).json({ message: 'Valid moduleId or subjectId is required' });
     }
     if (!title || typeof title !== 'string') {
       return res.status(400).json({ message: 'title is required' });
     }
 
+    const isModuleUpload = !!moduleId && !subjectId;
     const hasTopicId = topicId && mongoose.Types.ObjectId.isValid(topicId);
 
     // 1. Verify object exists in R2 bucket using HeadObject
@@ -124,25 +143,45 @@ export const confirmUpload = async (req, res, next) => {
       });
     }
 
-    // 2. Verify subject & topic relationship
-    const subject = await Subject.findById(subjectId).lean();
-    if (!subject) {
-      return res.status(404).json({ message: 'Subject not found' });
+    // 2. Verify entity existence
+    if (isModuleUpload) {
+      const mod = await Module.findById(moduleId).lean();
+      if (!mod) {
+        return res.status(404).json({ message: 'Module not found' });
+      }
+    } else {
+      const subject = await Subject.findById(subjectId).lean();
+      if (!subject) {
+        return res.status(404).json({ message: 'Subject not found' });
+      }
+
+      if (hasTopicId) {
+        const topic = await Topic.findById(topicId).lean();
+        if (!topic) {
+          return res.status(404).json({ message: 'Topic not found' });
+        }
+        if (String(topic.subject) !== String(subjectId)) {
+          return res.status(400).json({ message: 'Topic does not belong to the selected subject' });
+        }
+      }
     }
 
-    if (hasTopicId) {
-      const topic = await Topic.findById(topicId).lean();
-      if (!topic) {
-        return res.status(404).json({ message: 'Topic not found' });
-      }
-      if (String(topic.subject) !== String(subjectId)) {
-        return res.status(400).json({ message: 'Topic does not belong to the selected subject' });
-      }
-    }
-
-    // 3. Create metadata record in MongoDB (TopicResource or SubjectResource)
+    // 3. Create metadata record in MongoDB (ModuleResource, TopicResource, or SubjectResource)
     let resource;
-    if (hasTopicId) {
+    if (isModuleUpload) {
+      resource = await ModuleResource.create({
+        module: moduleId,
+        type: 'pdf',
+        title: title.trim(),
+        r2Key,
+        originalFileName: fileName || title,
+        fileSize: Number(fileSize) || 0,
+        contentType: contentType || 'application/pdf',
+        storageProvider: 'r2',
+        url: r2Key,
+        mobileOnly: Boolean(mobileOnly),
+      });
+    } else if (hasTopicId) {
       resource = await TopicResource.create({
         topic: topicId,
         subject: subjectId,
@@ -154,6 +193,7 @@ export const confirmUpload = async (req, res, next) => {
         contentType: contentType || 'application/pdf',
         storageProvider: 'r2',
         url: r2Key,
+        mobileOnly: Boolean(mobileOnly),
       });
     } else {
       resource = await SubjectResource.create({
@@ -166,6 +206,7 @@ export const confirmUpload = async (req, res, next) => {
         contentType: contentType || 'application/pdf',
         storageProvider: 'r2',
         url: r2Key,
+        mobileOnly: Boolean(mobileOnly),
       });
     }
 
@@ -181,7 +222,7 @@ export const confirmUpload = async (req, res, next) => {
 
 /**
  * Generate a short-lived presigned GET URL for viewing private R2 PDF.
- * Enforces user authentication and subscription/topic access checks.
+ * Enforces user authentication and subscription/topic/mobile access checks.
  * GET /api/pdfs/:id/view-url
  */
 export const getViewUrl = async (req, res, next) => {
@@ -191,22 +232,35 @@ export const getViewUrl = async (req, res, next) => {
       return res.status(400).json({ message: 'Valid resource ID is required' });
     }
 
-    // 1. Search in TopicResource or SubjectResource
+    // 1. Search in TopicResource, SubjectResource, or ModuleResource
     let resource = await TopicResource.findById(id).lean();
     let isSubjectResource = false;
+    let isModuleResource = false;
     if (!resource) {
       resource = await SubjectResource.findById(id).lean();
-      isSubjectResource = true;
+      isSubjectResource = !!resource;
+    }
+    if (!resource) {
+      resource = await ModuleResource.findById(id).lean();
+      isModuleResource = !!resource;
     }
 
     if (!resource) {
       return res.status(404).json({ message: 'PDF resource not found' });
     }
 
-    // 2. Authorization check
-    if (req.user.role !== 'admin' && req.user.role !== 'superadmin') {
+    // 2. Mobile Only restriction check: completely block access on web clients
+    const isAdmin = req.user.role === 'admin' || req.user.role === 'superadmin';
+    if (resource.mobileOnly && !isMobileClient(req) && !isAdmin) {
+      return res.status(403).json({
+        message: 'This resource is available only on the MedEase mobile app.',
+      });
+    }
+
+    // 3. Authorization check
+    if (!isAdmin) {
       let accessGranted = false;
-      if (!isSubjectResource && resource.topic) {
+      if (!isSubjectResource && !isModuleResource && resource.topic) {
         const directAccess = await canAccessTopic(req.user._id, resource.topic);
         if (directAccess.allowed) {
           accessGranted = true;
@@ -216,6 +270,9 @@ export const getViewUrl = async (req, res, next) => {
             accessGranted = true;
           }
         }
+      } else if (isModuleResource && resource.module) {
+        const directAccess = await canAccessModule(req.user._id, resource.module);
+        accessGranted = directAccess.allowed;
       } else {
         accessGranted = true; // Subject resource view check
       }
@@ -227,7 +284,7 @@ export const getViewUrl = async (req, res, next) => {
       }
     }
 
-    // 3. Generate presigned GET URL for R2 objects, or return raw URL for Google Drive / external links
+    // 4. Generate presigned GET URL for R2 objects, or return raw URL for Google Drive / external links
     const isExternalUrl = typeof resource.url === 'string' && (resource.url.startsWith('http://') || resource.url.startsWith('https://'));
     const isR2Key = !!resource.r2Key || (typeof resource.url === 'string' && resource.url.startsWith('pdfs/'));
 
@@ -277,6 +334,10 @@ export const deletePdf = async (req, res, next) => {
     if (!resource) {
       resource = await SubjectResource.findById(id);
       Model = SubjectResource;
+    }
+    if (!resource) {
+      resource = await ModuleResource.findById(id);
+      Model = ModuleResource;
     }
 
     if (!resource) {

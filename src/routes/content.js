@@ -15,6 +15,7 @@ import {
   getTopic,
   listTopicResources,
   listSubjectResources,
+  listModuleResources,
   listSubjectOneShotLectures,
   listModuleOspesPublic,
   checkTopicAccess,
@@ -45,6 +46,7 @@ router.get('/years-with-modules', listYearsWithModules);
 router.get('/years/:yearId/modules', listModules);
 router.get('/modules/:moduleId', getModule);
 router.get('/modules/:moduleId/subjects', listSubjects);
+router.get('/modules/:moduleId/resources', listModuleResources);
 router.get('/subjects/:subjectId', getSubject);
 router.get('/subjects/:subjectId/topics', listTopics);
 router.get('/subjects/:subjectId/one-shot-lectures', listSubjectOneShotLectures);

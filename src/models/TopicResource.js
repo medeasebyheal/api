@@ -13,12 +13,14 @@ const topicResourceSchema = new mongoose.Schema(
     fileSize: { type: Number },
     contentType: { type: String, default: 'application/pdf' },
     storageProvider: { type: String, enum: ['r2', 'cloudinary', 'external'], default: 'external' },
+    mobileOnly: { type: Boolean, default: false },
   },
   { timestamps: true }
 );
 
 topicResourceSchema.index({ topic: 1 });
 topicResourceSchema.index({ subject: 1 });
+topicResourceSchema.index({ mobileOnly: 1 });
 topicResourceSchema.index({ r2Key: 1 });
 softDelete(topicResourceSchema);
 
