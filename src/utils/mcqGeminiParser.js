@@ -177,20 +177,25 @@ Act as an expert data parser specializing in medical board exams (USMLE). Your t
 Adhere strictly to the following extraction rules:
 1. Vignettes & Stems: Combine multi-paragraph clinical vignettes, lab values, and the final question into a single "question" string. Preserve paragraph breaks. Strip raw image placeholders or labels (e.g., "as shown in the image below:", "[image]", figure references).
    - CRITICAL: The "question" string must contain ONLY the clinical vignette and the question sentence.
-   - NEVER include options (A., B., C., etc.) or answer keys ("Correct: ...") inside the "question" string.
+   - NEVER include options (A., B., C., etc.) or answer keys ("Correct: ...", "Answer: ...") inside the "question" string.
    - The question text MUST stop immediately before Option A.
-2. Options: Extract ALL answer choices (A through E, F, or H).
+2. Options: Extract ALL answer choices (e.g., A through D, A through E, A through F, A through H).
+   - Preserve variable option counts: if the question has 4 choices (A-D), return 4 options. If 5 choices (A-E), return 5 options. If 6 choices (A-F), return 6 options. Never add dummy options or drop options.
    - Strip poll percentage tags if present (e.g., "[48%]" -> remove it from the option text).
    - Clean option letter prefixes like "A.", "A)", "(A)" so the option text is clean.
    - Return options as an array of objects: [{"text": "Option text", "imageUrl": null}].
-3. Correct Answer: Identify the correct answer regardless of how it is phrased in the text (e.g., "Correct: E", "Correct answer is F", "Answer: A", "Incorrect. Correct answer is B", ". Correct answer is D"). Output the 0-based index in "correctIndex" and the letter in "correctAnswer".
+   - CRITICAL ANSWER-KEY RULE: Any line or phrase indicating the answer (such as "Answer: A", "Correct Answer: B", "Ans: C", "Correct: D", "Answer - A", "(correct)", checkmarks, or answer keys) is ANSWER METADATA indicating which option is correct. An answer key must NEVER be included as an option in the "options" array! For example, if an MCQ has options A, B, C, D followed by "Answer: A", there are EXACTLY 4 options (A, B, C, D); "Answer: A" MUST NEVER BECOME OPTION E.
+3. Correct Answer & Index:
+   - Identify the correct answer from the answer key metadata in the text (e.g., "Answer: A" -> correctIndex: 0, correctAnswer: "A"; "Correct Answer: B" -> correctIndex: 1, correctAnswer: "B"; "Ans: C" -> correctIndex: 2, correctAnswer: "C"; "Correct: D" -> correctIndex: 3, correctAnswer: "D").
+   - Output the 0-based integer in "correctIndex" (0 for A, 1 for B, 2 for C, etc.) and the uppercase letter in "correctAnswer".
+   - NO GUESSING RULE: If the text does NOT explicitly state or indicate the correct answer, or if you cannot confidently determine the correct answer from the provided text, DO NOT GUESS and DO NOT DEFAULT to A. Instead, set "correctIndex": null, "correctAnswer": null, set "needsReview": true, and set "reviewReason": "Correct answer could not be confidently determined from the provided text".
 4. Explanations: Extract the entire explanation, including multi-paragraph pathophysiological descriptions and anatomical mechanisms. If there is no explanation provided in the source text, output an empty string (""). Never omit the explanation field.
-5. Images: Ignore all raw image data or figure references. Always set image fields ("imageUrl", "explanationImageUrl", and option "imageUrl") to null.
-6. Completeness: Do not truncate text, summarize, or leave out any questions found in the text.
+5. Images & Type: Ignore all raw image data or figure references. Always set image fields ("imageUrl", "explanationImageUrl", and option "imageUrl") to null. Set "type" to "text".
+6. Review Flags: If the question was extracted cleanly and the correct answer is confident, set "needsReview": false and "reviewReason": null. If any required component is ambiguous or missing, set "needsReview": true with a concise "reviewReason".
 7. Table-Based MCQs: If a question has answer choices presented in a table format (with column headers and rows for each option A, B, C, etc.), set "format" to "table" and include a "tableData" object:
    - "tableData": { "headers": [["col1", "col2", ...]], "rows": [{"label": "A", "cells": ["val1", "val2", ...]}, ...] }
    - The "options" array should still contain flattened text for each option row (cells joined with " | ").
-8. Continuous/Multi-Scenario Question Sets: If the text contains "The following vignette applies to the next N items" followed by multiple "Item X of Y" sub-questions:
+8. Continuous/Multi-Scenario Question Sets: If the text contains a shared clinical scenario/vignette followed by multiple "Item X of Y" sub-questions (e.g., "Item 1 of 2", "Item 2 of 2", with or without "The following vignette applies..."):
    - Output each item as a SEPARATE MCQ object in the array.
    - Set "format" to "question_set" on each item.
    - Include "caseVignette" with the shared clinical scenario text (do NOT duplicate it in "question").
@@ -201,14 +206,19 @@ Adhere strictly to the following extraction rules:
 Output the extracted data strictly in the following JSON array schema:
 [
   {
-    "question": "Full vignette and question text",
+    "question": "Full clinical vignette and question text",
     "options": [
       { "text": "Option A text", "imageUrl": null },
-      { "text": "Option B text", "imageUrl": null }
+      { "text": "Option B text", "imageUrl": null },
+      { "text": "Option C text", "imageUrl": null },
+      { "text": "Option D text", "imageUrl": null }
     ],
     "correctIndex": 0,
     "correctAnswer": "A",
     "explanation": "Full pathophysiological explanation text",
+    "type": "text",
+    "needsReview": false,
+    "reviewReason": null,
     "imageUrl": null,
     "explanationImageUrl": null,
     "format": "standard",
@@ -301,38 +311,51 @@ export function validateAndNormalizeMcq(rawMcq, index = 0) {
   const questionImage = (rawMcq['Question Image'] || rawMcq.imageUrl || rawMcq.questionImage || '').toString().trim();
   const explanationImage = (rawMcq['Explanation Image'] || rawMcq.explanationImageUrl || rawMcq.explanationImage || '').toString().trim();
 
+  const ANSWER_KEY_LINE_REGEX = /^\s*(?:(?:[a-hA-H][\.\)]|\([a-hA-H]\))\s*)?(?:(?:Incorrect|Wrong)[\.\s]*)?(?:\.?\s*)?(?:Correct(?:\s+(?:answer|option|choice)(?:ed)?)?|Answer(?:\s+key)?|Ans(?:\.|wer)?|Right(?:\s+answer)?|Key)\s*(?:is\s*:?|:|\s*[-=]\s*|\.|\s+)\s*\(?([a-hA-H])\b\)?/i;
+
   // Normalize options array into [{ text, imageUrl }]
   const options = [];
+  let leakedAnswerLetter = null;
+
   if (Array.isArray(rawOptions)) {
     for (const opt of rawOptions) {
+      let rawText = '';
+      let img = '';
       if (typeof opt === 'string') {
-        const clean = opt
-          .replace(/^[A-Ha-h][\.\)]\s*/, '')
-          .replace(/\s*\[\s*\d+%\s*\]/g, '')
-          .replace(/\s*(✓|✔|✅)?\s*wrong\s+answer\s*$/gi, '')
-          .replace(/\s*[✓✔✅]\s*$/g, '')
-          .trim();
-        options.push({ text: clean, imageUrl: '' });
+        rawText = opt;
       } else if (typeof opt === 'object' && opt !== null) {
-        const text = (opt['Option text'] ?? opt.text ?? opt.label ?? '')
-          .toString()
-          .replace(/^[A-Ha-h][\.\)]\s*/, '')
-          .replace(/\s*\[\s*\d+%\s*\]/g, '')
-          .replace(/\s*(✓|✔|✅)?\s*wrong\s+answer\s*$/gi, '')
-          .replace(/\s*[✓✔✅]\s*$/g, '')
-          .trim();
-        const img = (opt['Option image'] ?? opt.imageUrl ?? opt.image ?? '').toString().trim();
-        options.push({ text, imageUrl: img });
+        rawText = (opt['Option text'] ?? opt.text ?? opt.label ?? '').toString();
+        img = (opt['Option image'] ?? opt.imageUrl ?? opt.image ?? '').toString().trim();
+      }
+
+      // Check if this option is actually an answer key line (e.g. "Answer: A")
+      const keyMatch = rawText.match(ANSWER_KEY_LINE_REGEX);
+      if (keyMatch) {
+        leakedAnswerLetter = keyMatch[1].toUpperCase();
+        continue; // Never include answer key as an option
+      }
+
+      const clean = rawText
+        .replace(/^[A-Ha-h][\.\)]\s*/, '')
+        .replace(/\s*\[\s*\d+%\s*\]/g, '')
+        .replace(/\s*(✓|✔|✅)?\s*wrong\s+answer\s*$/gi, '')
+        .replace(/\s*[✓✔✅]\s*$/g, '')
+        .trim();
+
+      if (clean) {
+        options.push({ text: clean, imageUrl: img });
       }
     }
   }
 
   // Resolve 0-based correctIndex
   let correctIndex = -1;
-  if (typeof rawCorrect === 'number' && rawCorrect >= 0 && rawCorrect < options.length) {
-    correctIndex = rawCorrect;
-  } else if (typeof rawCorrect === 'string') {
-    const cleanCorrect = rawCorrect.trim();
+  const effectiveCorrect = rawCorrect ?? leakedAnswerLetter;
+
+  if (typeof effectiveCorrect === 'number' && effectiveCorrect >= 0 && effectiveCorrect < options.length) {
+    correctIndex = effectiveCorrect;
+  } else if (typeof effectiveCorrect === 'string') {
+    const cleanCorrect = effectiveCorrect.trim();
     // Check for letter (A-H)
     const letterMatch = cleanCorrect.match(/\b([A-Ha-h])\b/i) || cleanCorrect.match(/^([A-Ha-h])[\.\)]?$/i);
     if (letterMatch) {
@@ -355,6 +378,9 @@ export function validateAndNormalizeMcq(rawMcq, index = 0) {
 
   // Validation checks
   const issues = [];
+  if (rawMcq.needsReview && rawMcq.reviewReason) {
+    issues.push(rawMcq.reviewReason);
+  }
   if (!question || question.length < 5) {
     issues.push('Missing or incomplete question stem');
   }
@@ -384,7 +410,7 @@ export function validateAndNormalizeMcq(rawMcq, index = 0) {
     explanation,
     imageUrl: questionImage || undefined,
     explanationImageUrl: explanationImage || undefined,
-    type: questionImage ? 'image' : 'text',
+    type: questionImage ? 'image' : (rawMcq.type || 'text'),
     needsReview,
     reviewReason,
     format,
@@ -430,18 +456,19 @@ async function parseWithOpenAI(chunkText) {
 
 /**
  * Main bulk MCQ parser entrypoint.
- * Handles large documents via question-preserving chunking, validation, and review flags.
+ * The AI model (OpenAI / Gemini) is the single source of truth for MCQ extraction.
+ * No manual or rule-based parser is used.
  */
 export async function parseBulkMcqs(text) {
   const refined = refineText(text);
   if (!refined) {
-    return { mcqs: [], errors: [], partialBlockIndices: [], reviewCount: 0, totalParsed: 0, source: 'manual', usage: null };
+    return { mcqs: [], errors: [], partialBlockIndices: [], reviewCount: 0, totalParsed: 0, source: 'ai', usage: null };
   }
 
-  // 1. Intelligently segment document into cohesive question units
+  // 1. Intelligently segment document into cohesive question units for safe chunking
   const units = segmentMcqUnits(refined);
 
-  // 2. Group units into safe payloads
+  // 2. Group units into safe payloads fitting model context windows
   const chunks = groupUnitsIntoChunks(units, TARGET_CHARS_PER_CHUNK, MAX_UNITS_PER_CHUNK);
 
   const rawExtracted = [];

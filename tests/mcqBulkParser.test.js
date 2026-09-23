@@ -557,3 +557,326 @@ Explanation: E2`;
     assert.ok(units[0].includes('Item 2 of 2'));
   });
 });
+
+// ============================================================================
+// COMPREHENSIVE CLINICAL QUESTION SET REGRESSION SUITE
+// ============================================================================
+
+describe('Clinical Question Set Parser Enhancements', () => {
+  it('parses the exact user example: 62-year-old woman pure sensory stroke', () => {
+    const input = `6.	A 62-year-old woman comes to the emergency department due to difficulty walking that started 3 hours ago.  The patient also cannot feel anything on the right side of her body.  She has a history of hypertension and diabetes mellitus, and has smoked a pack of cigarettes daily for the past 30 years.  The patient's father had a myocardial infarction at age 60.  Physical examination shows loss of touch, temperature, and vibratory sensation affecting the entire right side of the body.  Sensation is also diminished over the right side of the face.  Muscle strength is 5/5 throughout.  Speech, vision, and hearing tests are normal.
+
+Item 1 of 2
+
+This patient most likely experienced a stroke affecting which of the following brain structures?
+
+	A.	Left pons [9%]
+	B.	Left somatosensory cortex [47%]
+	C.	Left thalamus [29%]
+	D.	Right pons [5%]
+	E.	Right somatosensory cortex [4%]
+	F.	Right thalamus [3%]
+Correct answer is C
+Explanation:
+This patient has had a stroke, resulting in hemisensory loss of the right arm, leg, and face.  Strokes in many CNS locations can result in sensory loss and can be further localized according to the specific pattern:
+Primary somatosensory cortex:  Deficits are contralateral to the lesion.  Based on the blood supply and the somatotopic organization of the somatosensory cortex, sensory deficits do not often impact the face, arm, and leg equally.  Other deficits related to nearby cortical areas (eg, motor weakness, aphasia) are usually present (Choices B and E).
+Thalamus:  The thalamic ventral posterior lateral nucleus receives input from the spinothalamic tract and dorsal columns, and the ventral posterior medial nucleus receives input from the trigeminal pathway.  Damage to these nuclei (eg, ischemia, hemorrhage) may result in contralateral complete sensory loss (eg, touch, pain/temperature, vibration/proprioception).
+Lateral pons or medulla:  Strokes in these areas can lead to contralateral loss of pain and temperature sensation of the body (due to impact of the spinothalamic tract) and the ipsilateral face (due to impact of the spinal trigeminal nucleus).  Patients often have vertigo, ataxia, and bulbar weakness (ie, lateral medullary syndrome).
+Medial medulla:  Damage to the medial lemniscus can result in contralateral loss of vibration and joint position sense.  It is typically also associated with contralateral arm and/or leg weakness and ipsilateral tongue weakness (medial medullary syndrome).
+Spinal cord:  Damage to the spinal cord causes specific patterns of sensation loss that do not impact the face.
+In addition to sensation loss of touch, vibration, and temperature, this patient's unsteady gait despite normal muscle strength suggests a severe proprioception deficit; her complete right-sided hemisensory loss with intact motor strength most likely indicates a lesion affecting the left thalamus.
+
+Item 2 of 2
+
+The patient was diagnosed with a pure sensory stroke and received appropriate treatment.  Her symptoms improved, and she returned home to live with her daughter after a few weeks of physical rehabilitation.  Five years later, the patient dies of a large myocardial infarction.  On autopsy, there are two 5- to 6-mm cavities in the deep structures of her brain filled with clear fluid.  Which of the following processes is most likely responsible for the patient's brain findings?
+
+	A.	Autoimmune demyelination [4%]
+	B.	Embolic carotid atherosclerosis [23%]
+	C.	Embolic mitral valve disease [6%]
+	D.	Lipohyalinosis with small-vessel occlusion [62%]
+	E.	Malignant cell infiltration [2%]
+Correct: D
+
+Explanation:
+Lacunes are small (<15 mm) cavitary infarcts located within the basal ganglia, posterior limb of the internal capsule, pons, and cerebellum.  The infarcts result from occlusion of the small penetrating arteries that supply these deep brain structures (eg, lenticulostriate arteries), most commonly in the setting of chronic uncontrolled hypertension or diabetes mellitus.
+Lipohyalinosis and microatheromas are believed to be the primary causes of lacunar infarcts. Lipohyalinosis occurs secondary to leakage of plasma proteins through damaged endothelium and is characterized by hyaline thickening of the vascular wall, collagenous sclerosis, and accumulation of mural foamy macrophages.  Microatheromas result from atherosclerotic accumulation of lipid-laden macrophages within the intimal layer of a penetrating artery near its origin off the parent vessel.  These changes predispose to small-vessel occlusion and infarction of CNS tissue with liquefactive necrosis and the formation of a fluid-filled cavity.`;
+
+    const { mcqs, errors } = parseBulkMcqs(input);
+    assert.equal(errors.length, 0, `Expected no errors, got: ${JSON.stringify(errors)}`);
+    assert.equal(mcqs.length, 2, `Expected exactly 2 questions, got ${mcqs.length}`);
+
+    // Shared context validation
+    assert.ok(mcqs[0].caseVignette.includes('62-year-old woman'), 'Vignette should contain 62-year-old woman');
+    assert.ok(!mcqs[0].caseVignette.startsWith('6.'), 'Leading question number 6. should be stripped from vignette');
+    assert.equal(mcqs[0].caseVignette, mcqs[1].caseVignette, 'Both items must share the exact same caseVignette');
+    assert.equal(mcqs[0].questionSetId, mcqs[1].questionSetId, 'Both items must share the same questionSetId');
+    assert.equal(mcqs[0].totalItems, 2);
+    assert.equal(mcqs[1].totalItems, 2);
+    assert.equal(mcqs[0].itemNumber, 1);
+    assert.equal(mcqs[1].itemNumber, 2);
+
+    // Question 1 validation
+    const q1 = mcqs[0];
+    assert.equal(q1.question, 'This patient most likely experienced a stroke affecting which of the following brain structures?');
+    assert.equal(q1.options.length, 6, 'Item 1 must have 6 options');
+    assert.deepEqual(q1.options, [
+      'Left pons',
+      'Left somatosensory cortex',
+      'Left thalamus',
+      'Right pons',
+      'Right somatosensory cortex',
+      'Right thalamus',
+    ]);
+    assert.equal(q1.correctIndex, 2, 'Correct answer must be C (index 2)');
+    assert.ok(q1.explanation.includes('hemisensory loss of the right arm'));
+    assert.ok(q1.explanation.includes('lesion affecting the left thalamus'));
+
+    // Question 2 validation
+    const q2 = mcqs[1];
+    assert.ok(q2.question.includes('pure sensory stroke'));
+    assert.ok(q2.question.includes('Which of the following processes is most likely responsible'));
+    assert.equal(q2.options.length, 5, 'Item 2 must have 5 options');
+    assert.deepEqual(q2.options, [
+      'Autoimmune demyelination',
+      'Embolic carotid atherosclerosis',
+      'Embolic mitral valve disease',
+      'Lipohyalinosis with small-vessel occlusion',
+      'Malignant cell infiltration',
+    ]);
+    assert.equal(q2.correctIndex, 3, 'Correct answer must be D (index 3)');
+    assert.ok(q2.explanation.includes('Lacunes are small (<15 mm) cavitary infarcts'));
+    assert.ok(q2.explanation.includes('Lipohyalinosis and microatheromas'));
+  });
+
+  it('handles 3+ item question sets (4 items) with variable option counts', () => {
+    const input = `A 55-year-old male is evaluated for chronic cough and weight loss.
+
+Item 1 of 4
+What is the initial diagnostic test of choice?
+A. Chest radiograph (correct)
+B. Sputum culture
+C. Bronchoscopy
+Correct answer: A
+Explanation: Chest radiograph is the recommended initial imaging.
+
+Item 2 of 4
+Chest X-ray reveals a 3-cm cavitary mass in the right upper lobe. What is the most likely diagnosis?
+A. Small cell lung cancer
+B. Squamous cell lung carcinoma
+C. Adenocarcinoma
+D. Large cell carcinoma
+Correct: B
+Explanation: Cavitation is classically associated with squamous cell carcinoma.
+
+Item 3 of 4
+The patient develops hypercalcemia. Which paraneoplastic hormone is responsible?
+A. PTHrP [88%]
+B. Calcitriol [5%]
+C. ACTH [4%]
+D. ADH [3%]
+Correct answer is A
+Explanation: PTHrP is secreted by squamous cell carcinoma causing hypercalcemia.
+
+Item 4 of 4
+Which histological feature is characteristic?
+A. Keratin pearls and intercellular bridges
+B. Neuroendocrine granules
+C. Mucin production
+Correct: A
+Explanation: Keratin pearls are pathognomonic for squamous cell carcinoma.`;
+
+    const { mcqs, errors } = parseBulkMcqs(input);
+    assert.equal(errors.length, 0);
+    assert.equal(mcqs.length, 4);
+
+    assert.equal(mcqs[0].totalItems, 4);
+    assert.equal(mcqs[3].totalItems, 4);
+    assert.equal(mcqs[0].options.length, 3);
+    assert.equal(mcqs[1].options.length, 4);
+    assert.equal(mcqs[2].options.length, 4);
+    assert.equal(mcqs[3].options.length, 3);
+
+    // Verify option percentages stripped
+    assert.equal(mcqs[2].options[0], 'PTHrP');
+    assert.equal(mcqs[2].options[1], 'Calcitriol');
+
+    // All share same vignette and questionSetId
+    assert.ok(mcqs[0].caseVignette.includes('55-year-old male'));
+    assert.equal(mcqs[0].questionSetId, mcqs[3].questionSetId);
+  });
+
+  it('handles answer key formats: Correct answer is X, Correct: X, Answer: X, Rationale:', () => {
+    const input = `Patient presents with acute chest pain.
+
+Item 1 of 3
+What is the diagnosis?
+A. STEMI
+B. NSTEMI
+C. Costochondritis
+Answer: A
+Rationale: ST elevation indicates STEMI.
+
+Item 2 of 3
+What is first-line reperfusion strategy?
+A. PCI within 90 minutes
+B. Fibrinolysis after 12 hours
+C. Observation
+Correct answer: A
+Answer Explanation: Primary PCI is preferred when available within 90 minutes.
+
+Item 3 of 3
+What medication should be given immediately?
+A. Beta blocker
+B. Aspirin
+C. Statin
+Correct: B
+Discussion: Dual antiplatelet therapy starts with chewable aspirin.`;
+
+    const { mcqs, errors } = parseBulkMcqs(input);
+    assert.equal(errors.length, 0);
+    assert.equal(mcqs.length, 3);
+    assert.equal(mcqs[0].correctIndex, 0);
+    assert.equal(mcqs[1].correctIndex, 0);
+    assert.equal(mcqs[2].correctIndex, 1);
+    assert.ok(mcqs[0].explanation.includes('ST elevation'));
+    assert.ok(mcqs[1].explanation.includes('Primary PCI'));
+    assert.ok(mcqs[2].explanation.includes('chewable aspirin'));
+  });
+
+  it('handles questions containing numbered lists in question stem', () => {
+    const input = `A 35-year-old woman is evaluated in clinic.
+
+Item 1 of 2
+The patient has the following laboratory findings:
+1. Serum calcium: 11.2 mg/dL (normal 8.5-10.5)
+2. Serum phosphate: 2.1 mg/dL (normal 2.5-4.5)
+3. 24-hour urine calcium: Elevated
+Which of the following is the most likely diagnosis?
+A. Primary hyperparathyroidism
+B. Familial hypocalciuric hypercalcemia
+C. Vitamin D toxicity
+D. Sarcoidosis
+Correct answer is A
+Explanation: Elevated calcium with low phosphate and high urine calcium indicates primary hyperparathyroidism.
+
+Item 2 of 2
+What is the most appropriate definitive management?
+A. Parathyroidectomy
+B. Cinacalcet
+C. Bisphosphonates
+D. Thiazide diuretics
+Correct: A
+Explanation: Parathyroidectomy is curative for primary hyperparathyroidism.`;
+
+    const { mcqs, errors } = parseBulkMcqs(input);
+    assert.equal(errors.length, 0);
+    assert.equal(mcqs.length, 2);
+    assert.ok(mcqs[0].question.includes('1. Serum calcium'));
+    assert.ok(mcqs[0].question.includes('2. Serum phosphate'));
+    assert.equal(mcqs[0].options.length, 4);
+    assert.equal(mcqs[0].correctIndex, 0);
+  });
+
+  it('handles questions containing "Item" inside the actual question text', () => {
+    const input = `A 24-year-old man undergoes pre-employment screening.
+
+Item 1 of 2
+Which item in the patient's medical history is the most significant contraindication to live vaccination?
+A. Recent steroid therapy (20 mg prednisone daily for 3 weeks)
+B. Penicillin allergy
+C. Childhood asthma
+D. Mild eczema
+Correct answer is A
+Explanation: High-dose systemic corticosteroids are immunosuppressive and contraindicate live vaccines.
+
+Item 2 of 2
+The item marked on the patient's chest radiograph is an incidental cervical rib. What structure is at risk of compression?
+A. Subclavian artery and lower trunk of brachial plexus
+B. Axillary nerve
+C. Radial artery
+D. Phrenic nerve
+Correct: A
+Explanation: A cervical rib can compress the subclavian artery and lower brachial plexus (thoracic outlet syndrome).`;
+
+    const { mcqs, errors } = parseBulkMcqs(input);
+    assert.equal(errors.length, 0);
+    assert.equal(mcqs.length, 2);
+    assert.ok(mcqs[0].question.includes('Which item in the patient'));
+    assert.ok(mcqs[1].question.includes('The item marked on'));
+    assert.equal(mcqs[0].options.length, 4);
+    assert.equal(mcqs[1].options.length, 4);
+  });
+
+  it('handles cases where Item 2 starts immediately after Item 1 explanation (no blank line)', () => {
+    const input = `A patient with jaundice and weight loss is evaluated.
+Item 1 of 2
+What is the most likely location of the tumor?
+A. Pancreatic head
+B. Pancreatic tail
+Correct: A
+Explanation: Pancreatic head tumors cause painless obstructive jaundice.
+Item 2 of 2
+What sign is classically positive on physical exam?
+A. Courvoisier sign
+B. Murphy sign
+Correct: A
+Explanation: Courvoisier sign is palpable non-tender gallbladder.`;
+
+    const { mcqs, errors } = parseBulkMcqs(input);
+    assert.equal(errors.length, 0);
+    assert.equal(mcqs.length, 2);
+    assert.equal(mcqs[0].itemNumber, 1);
+    assert.equal(mcqs[1].itemNumber, 2);
+    assert.equal(mcqs[0].correctIndex, 0);
+    assert.equal(mcqs[1].correctIndex, 0);
+    assert.ok(mcqs[0].explanation.includes('obstructive jaundice'));
+    assert.ok(mcqs[1].explanation.includes('Courvoisier sign'));
+  });
+
+  it('handles multiple paragraphs between sections and in explanations', () => {
+    const input = `A 70-year-old woman is admitted to the ICU with sepsis.
+
+
+Item 1 of 2
+
+
+What is the target mean arterial pressure (MAP) in septic shock resuscitation?
+
+A. >= 50 mm Hg
+B. >= 65 mm Hg
+C. >= 80 mm Hg
+
+Correct: B
+
+
+Explanation:
+Initial fluid resuscitation and vasopressor therapy aim to maintain a MAP of at least 65 mm Hg.
+
+Norepinephrine is the first-line vasopressor of choice.
+
+Vasopressin can be added if norepinephrine requirements remain high.
+
+
+
+Item 2 of 2
+
+
+Which antibiotic should be administered first?
+
+A. Broad-spectrum empiric IV antibiotics within 1 hour
+B. Targeted oral antibiotics after blood cultures finalize
+
+Correct: A
+
+Explanation:
+Early administration of broad-spectrum antimicrobials is crucial in sepsis.
+
+Each hour of delay is associated with increased mortality.`;
+
+    const { mcqs, errors } = parseBulkMcqs(input);
+    assert.equal(errors.length, 0);
+    assert.equal(mcqs.length, 2);
+    assert.ok(mcqs[0].explanation.includes('Norepinephrine is the first-line'));
+    assert.ok(mcqs[0].explanation.includes('Vasopressin can be added'));
+  });
+});

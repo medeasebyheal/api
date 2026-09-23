@@ -25,6 +25,7 @@ import { getOpenAIUsage } from '../utils/openaiUsageStore.js';
 import { GeminiUsageLog } from '../models/GeminiUsageLog.js';
 import { extractGoogleDriveFileId } from '../utils/driveUtils.js';
 import { normalizeMcqOption } from '../utils/mcqUtils.js';
+import { isTableBasedQuestion, validateAndNormalizeTableQuestion } from '../utils/tableQuestionValidator.js';
 import mongoose from 'mongoose';
 
 // Programs (with years and modules count)
@@ -368,8 +369,14 @@ export const getMcq = async (req, res, next) => {
 };
 export const createMcq = async (req, res, next) => {
   try {
-    const payload = { ...req.body, topic: req.params.topicId };
-    if (Array.isArray(payload.options)) {
+    let payload = { ...req.body, topic: req.params.topicId };
+    if (isTableBasedQuestion(payload)) {
+      const validation = validateAndNormalizeTableQuestion(payload);
+      if (!validation.valid) {
+        return res.status(400).json({ message: validation.message });
+      }
+      payload = validation.normalizedPayload;
+    } else if (Array.isArray(payload.options)) {
       payload.options = payload.options.map(normalizeMcqOption);
     }
     const mcq = await Mcq.create(payload);
@@ -380,8 +387,14 @@ export const createMcq = async (req, res, next) => {
 };
 export const updateMcq = async (req, res, next) => {
   try {
-    const payload = { ...req.body };
-    if (Array.isArray(payload.options)) {
+    let payload = { ...req.body };
+    if (isTableBasedQuestion(payload)) {
+      const validation = validateAndNormalizeTableQuestion(payload);
+      if (!validation.valid) {
+        return res.status(400).json({ message: validation.message });
+      }
+      payload = validation.normalizedPayload;
+    } else if (Array.isArray(payload.options)) {
       payload.options = payload.options.map(normalizeMcqOption);
     }
     const mcq = await Mcq.findByIdAndUpdate(req.params.mcqId, payload, { new: true });
@@ -1052,12 +1065,20 @@ export const createProffJsmuPaperMcq = async (req, res, next) => {
     const { year, paper } = await getJsmuYearAndPaper(req.params.yearId, req.params.paperId);
     if (!year || !paper) return res.status(404).json({ message: 'Year or paper not found' });
     if (paper.type !== 'mcq') return res.status(400).json({ message: 'Paper is not an MCQ paper' });
-    const mcq = await ProffMcq.create({
+    let payload = {
       ...req.body,
       university: 'jsmu',
       proffYear: req.params.yearId,
       proffPaper: req.params.paperId,
-    });
+    };
+    if (isTableBasedQuestion(payload)) {
+      const validation = validateAndNormalizeTableQuestion(payload);
+      if (!validation.valid) return res.status(400).json({ message: validation.message });
+      payload = validation.normalizedPayload;
+    } else if (Array.isArray(payload.options)) {
+      payload.options = payload.options.map(normalizeMcqOption);
+    }
+    const mcq = await ProffMcq.create(payload);
     res.status(201).json(mcq);
   } catch (err) {
     next(err);
@@ -1065,6 +1086,14 @@ export const createProffJsmuPaperMcq = async (req, res, next) => {
 };
 export const updateProffJsmuPaperMcq = async (req, res, next) => {
   try {
+    let payload = { ...req.body };
+    if (isTableBasedQuestion(payload)) {
+      const validation = validateAndNormalizeTableQuestion(payload);
+      if (!validation.valid) return res.status(400).json({ message: validation.message });
+      payload = validation.normalizedPayload;
+    } else if (Array.isArray(payload.options)) {
+      payload.options = payload.options.map(normalizeMcqOption);
+    }
     const mcq = await ProffMcq.findOneAndUpdate(
       {
         _id: req.params.mcqId,
@@ -1072,7 +1101,7 @@ export const updateProffJsmuPaperMcq = async (req, res, next) => {
         proffYear: req.params.yearId,
         proffPaper: req.params.paperId,
       },
-      req.body,
+      payload,
       { new: true }
     );
     if (!mcq) return res.status(404).json({ message: 'MCQ not found' });
@@ -1245,12 +1274,20 @@ export const createProffOtherSubjectMcq = async (req, res, next) => {
   try {
     const { year, subject } = await getOtherYearAndSubject(req.params.yearId, req.params.subjectId);
     if (!year || !subject) return res.status(404).json({ message: 'Year or subject not found' });
-    const mcq = await ProffMcq.create({
+    let payload = {
       ...req.body,
       university: 'other',
       proffYear: req.params.yearId,
       proffSubject: req.params.subjectId,
-    });
+    };
+    if (isTableBasedQuestion(payload)) {
+      const validation = validateAndNormalizeTableQuestion(payload);
+      if (!validation.valid) return res.status(400).json({ message: validation.message });
+      payload = validation.normalizedPayload;
+    } else if (Array.isArray(payload.options)) {
+      payload.options = payload.options.map(normalizeMcqOption);
+    }
+    const mcq = await ProffMcq.create(payload);
     res.status(201).json(mcq);
   } catch (err) {
     next(err);
@@ -1258,6 +1295,14 @@ export const createProffOtherSubjectMcq = async (req, res, next) => {
 };
 export const updateProffOtherSubjectMcq = async (req, res, next) => {
   try {
+    let payload = { ...req.body };
+    if (isTableBasedQuestion(payload)) {
+      const validation = validateAndNormalizeTableQuestion(payload);
+      if (!validation.valid) return res.status(400).json({ message: validation.message });
+      payload = validation.normalizedPayload;
+    } else if (Array.isArray(payload.options)) {
+      payload.options = payload.options.map(normalizeMcqOption);
+    }
     const mcq = await ProffMcq.findOneAndUpdate(
       {
         _id: req.params.mcqId,
@@ -1265,7 +1310,7 @@ export const updateProffOtherSubjectMcq = async (req, res, next) => {
         proffYear: req.params.yearId,
         proffSubject: req.params.subjectId,
       },
-      req.body,
+      payload,
       { new: true }
     );
     if (!mcq) return res.status(404).json({ message: 'MCQ not found' });
