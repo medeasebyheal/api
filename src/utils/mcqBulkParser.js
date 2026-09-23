@@ -68,16 +68,6 @@
  * - Minimum: question + at least 2 options + one marked correct.
  */
 
-import { parseTableMcqBlock, isCandidateHeaderLine, OPTION_ROW_REGEX, normalizeLineBrokenOptions } from './tableStructureParser.js';
-import {
-  parseQuestionSetBlock,
-  isQuestionSetBlock,
-  QUESTION_SET_INTRO_REGEX,
-  QUESTIONS_REFER_TO_REGEX,
-  GENERAL_SET_INTRO_REGEX,
-  ITEM_MARKER_REGEX,
-} from './questionSetParser.js';
-
 const OPTION_PREFIX = /^[a-hA-H][\.\)]\s*/;
 // Match: 1. / 1) / Q. / Q1. / Q2. / Question (order so Q1. not consumed as Q only)
 const QUESTION_PREFIX = /^(\d+[\.\)]\s*|Q\d+\.?\s*|Q\.?\s*|Question\s*:?\s*)/i;
@@ -92,9 +82,9 @@ const CORRECT_LABEL_BROAD = /^(?:Incorrect\.?\s*)?\.?\s*Correct(?:\s+answer(?:ed
 const VIDEO_LABEL = /^(video|youtube)\s*:?\s*(https?:\S+)\s*$/im;
 const YOUTUBE_URL = /(?:youtube\.com\/watch\?v=|youtu\.be\/)([a-zA-Z0-9_-]{11})/;
 
-// Legacy aliases for backward compatibility
-const VIGNETTE_HEADER = QUESTION_SET_INTRO_REGEX;
-const ITEM_HEADER = ITEM_MARKER_REGEX;
+// === Format detection patterns ===
+const VIGNETTE_HEADER = /^The following\s+(?:clinical\s+)?(?:vignette|scenario)\s+applies\s+to\s+the\s+next\s+(\d+)\s+items?/i;
+const ITEM_HEADER = /^Item\s+(\d+)\s+of\s+(\d+)/i;
 // Table detection: lines with tabs or multiple consecutive spaces separating columns, with option-letter rows
 const TABLE_OPTION_ROW = /^[A-Ha-h][\.\)]\s*\t|^[A-Ha-h][\.\)]\s{2,}/m;
 
@@ -122,7 +112,7 @@ function isCorrectMarker(line) {
 }
 
 const BLOCK_BOUNDARY = '\n---BOUNDARY---\n';
-const HAS_OPTION_LINE = /^[a-hA-H][\.\)](?:\s|$)/m;
+const HAS_OPTION_LINE = /^[a-hA-H][\.\)]\s/m;
 
 /** Split a segment that may contain multiple MCQs (Q1. ... Q2. ... or 1. ... 2. ...) into one block per question. */
 function splitSegmentByQuestionStarts(segment) {
@@ -313,11 +303,6 @@ function meetsRequiredCriteria(parsed) {
   if (!parsed.question?.trim()) return false;
   const opts = parsed.options || [];
   if (opts.length < 2) return false;
-  // For table format, options can be empty or label-based because tableData.rows preserves the structured data
-  if (parsed.format === 'table' && parsed.tableData?.rows?.length >= 2) {
-    if (typeof parsed.correctIndex !== 'number' || parsed.correctIndex < 0 || parsed.correctIndex >= opts.length) return false;
-    return true;
-  }
   if (opts.some((o) => !o?.trim() || PLACEHOLDER_OPTION.test(String(o).trim()))) return false;
   if (typeof parsed.correctIndex !== 'number' || parsed.correctIndex < 0 || parsed.correctIndex >= opts.length) return false;
   if (!opts[parsed.correctIndex]?.trim()) return false;
@@ -370,58 +355,34 @@ export function detectBlockFormat(block) {
   if (!block || typeof block !== 'string') return 'standard';
   const trimmed = block.trim();
 
-  // 1. Question set: generalized detection (vignettes, clinical scenarios, passages, sequential items)
-  if (isQuestionSetBlock(trimmed)) {
+  // 1. Question set: "The following vignette/scenario applies to the next N items"
+  if (VIGNETTE_HEADER.test(trimmed)) {
     return 'question_set';
   }
 
-  // 2. Table-based: normalize line-broken options and detect headers / option rows
-  const rawLines = trimmed.split('\n');
-  const lines = normalizeLineBrokenOptions(rawLines);
-
+  // 2. Table-based: Look for tabular option rows (A.\t or A.   with multi-column data)
+  //    AND ensure there are tab-separated or multi-space-separated header-like lines
+  const lines = trimmed.split('\n');
   let hasTabularContent = false;
   let hasOptionRow = false;
-
-  // Pass 1: check for candidate table headers or tabular markdown
   for (const line of lines) {
     const l = line.trim();
-    if (!l) continue;
-    if (!OPTION_ROW_REGEX.test(l) && !CORRECT_LABEL_BROAD.test(l) && !/^Explanation/i.test(l)) {
-      if (l.includes('|') && l.replace(/[^|]/g, '').length >= 2) {
-        hasTabularContent = true;
-      } else if (isCandidateHeaderLine(l) || isHeaderRow(l)) {
-        hasTabularContent = true;
-      }
-    }
-  }
-
-  // Pass 2: check for tabular option rows
-  for (const line of lines) {
-    const l = line.trim();
-    if (!l) continue;
-    if (OPTION_ROW_REGEX.test(l)) {
-      if (l.includes('|')) {
-        hasOptionRow = true;
+    // Option row with tab or multi-space separated cells
+    if (/^[A-Ha-h][\.\)]\s/.test(l)) {
+      const cells = l.split(/\t+/).filter(Boolean);
+      if (cells.length < 2) {
+        // Try multi-space split
+        const spaceCells = l.split(/\s{2,}/).filter(Boolean);
+        if (spaceCells.length >= 2) hasOptionRow = true;
       } else {
-        const cells = l.split(/\t+/).filter(Boolean);
-        if (cells.length >= 2) {
-          hasOptionRow = true;
-        } else {
-          const spaceCells = l.split(/\s{2,}/).filter(Boolean);
-          if (spaceCells.length >= 2) {
-            hasOptionRow = true;
-          } else if (hasTabularContent) {
-            // When candidate header lines exist, check if option row has 2+ space-separated words
-            const words = l.replace(OPTION_ROW_REGEX, '').trim().split(/\s+/).filter(Boolean);
-            if (words.length >= 2) {
-              hasOptionRow = true;
-            }
-          }
-        }
+        hasOptionRow = true;
       }
     }
+    // Header-like rows (contain tabs or multi-space columns without option prefix)
+    if (isHeaderRow(l)) {
+      hasTabularContent = true;
+    }
   }
-
   if (hasTabularContent && hasOptionRow) {
     return 'table';
   }
@@ -435,11 +396,144 @@ export function detectBlockFormat(block) {
 
 /**
  * Parse a table-based MCQ block.
- * Reconstructs multi-level hierarchy, parent-child groupings, row headers,
- * data rows, correct answer, and explanation via structure-aware engine.
+ * Extracts question stem, table headers, option rows with cell values,
+ * correct answer, and explanation.
  */
 export function parseTableMcq(block, blockIndex) {
-  return parseTableMcqBlock(block, blockIndex);
+  const lines = block.split('\n').map((l) => l.trimEnd());
+
+  // 1. Find question stem (text before table headers begin)
+  let questionLines = [];
+  let headerStartIdx = -1;
+
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i].trim();
+    if (!l) {
+      if (headerStartIdx === -1 && questionLines.length > 0) {
+        questionLines.push('');
+      }
+      continue;
+    }
+
+    const isOptionRow = /^[A-Ha-h][\.\)]\s/.test(l);
+    const isCorrectLine = CORRECT_LABEL_BROAD.test(l);
+    const isExplanationLine = /^Explanation/i.test(l);
+
+    if (isHeaderRow(l)) {
+      headerStartIdx = i;
+      break;
+    }
+
+    // If we hit an option row before finding headers, fallback
+    if (isOptionRow || isCorrectLine || isExplanationLine) {
+      headerStartIdx = i;
+      break;
+    }
+
+    questionLines.push(lines[i].trim());
+  }
+
+  const question = questionLines.filter(Boolean).join('\n').replace(QUESTION_PREFIX, '').trim();
+
+  if (!question) {
+    return { error: `Block ${blockIndex + 1}: table MCQ has no question stem` };
+  }
+
+  // 2. Extract header rows (may be multi-tier) and option rows
+  const headerRows = [];
+  const optionRows = [];
+  let correctAnswerLetter = null;
+  let explanationStart = -1;
+
+  for (let i = (headerStartIdx >= 0 ? headerStartIdx : 0); i < lines.length; i++) {
+    const l = lines[i].trim();
+    if (!l) continue;
+
+    // Check for correct answer line
+    const correctMatch = l.match(CORRECT_LABEL_BROAD);
+    if (correctMatch) {
+      correctAnswerLetter = correctMatch[1].toUpperCase();
+      continue;
+    }
+
+    // Check for explanation
+    if (/^Explanation/i.test(l)) {
+      explanationStart = i;
+      break;
+    }
+
+    // Option row: starts with A. B. C. etc.
+    if (/^[A-Ha-h][\.\)]\s/.test(l)) {
+      const label = l[0].toUpperCase();
+      const rest = l.replace(/^[A-Ha-h][\.\)]\s*/, '').trim();
+      const cells = splitTableCells(rest);
+      optionRows.push({ label, cells, raw: l });
+      continue;
+    }
+
+    // Otherwise it's a header row (only if we're in the header section)
+    if (optionRows.length === 0) {
+      const cells = splitTableCells(l);
+      if (cells.length >= 2) {
+        headerRows.push(cells);
+      }
+    }
+  }
+
+  if (optionRows.length < 2) {
+    return { error: `Block ${blockIndex + 1}: table MCQ has fewer than 2 option rows` };
+  }
+
+  // 3. Extract explanation
+  let explanation = '';
+  if (explanationStart >= 0 && explanationStart < lines.length) {
+    const explLines = [];
+    for (let j = explanationStart; j < lines.length; j++) {
+      const ln = lines[j].trim();
+      if (CORRECT_LABEL_BROAD.test(ln)) continue;
+      explLines.push(ln.replace(/^Explanation\s*(\([^)]*\))?\s*:?\s*/i, ''));
+    }
+    explanation = explLines.filter(Boolean).join(' ').trim();
+  }
+
+  // 4. Resolve correct index
+  let correctIndex = -1;
+  if (correctAnswerLetter) {
+    correctIndex = optionRows.findIndex((r) => r.label === correctAnswerLetter);
+  }
+  if (correctIndex < 0) correctIndex = 0;
+
+  // 5. Build structured tableData
+  const tableData = {
+    headers: headerRows,
+    rows: optionRows.map((r) => ({ label: r.label, cells: r.cells })),
+  };
+
+  // 6. Build flat option text for standard consumers: "Absent | Absent | Normal | Normal"
+  const options = optionRows.map((r) => r.cells.join(' | '));
+
+  return {
+    question,
+    options,
+    correctIndex,
+    explanation,
+    format: 'table',
+    tableData,
+    partial: false,
+  };
+}
+
+/**
+ * Split a table row into cells by tabs or multi-spaces.
+ */
+function splitTableCells(text) {
+  if (!text) return [];
+  // Prefer tab splitting
+  const tabCells = text.split(/\t+/).map((c) => c.trim()).filter(Boolean);
+  if (tabCells.length >= 2) return tabCells;
+  // Fallback to multi-space splitting
+  const spaceCells = text.split(/\s{2,}/).map((c) => c.trim()).filter(Boolean);
+  return spaceCells.length >= 2 ? spaceCells : [text.trim()];
 }
 
 // ============================================================================
@@ -448,11 +542,200 @@ export function parseTableMcq(block, blockIndex) {
 
 /**
  * Parse a continuous/multi-scenario question set block.
- * Uses generalized questionSetParser engine to extract common context,
- * instructions, and individual items dynamically.
+ * Extracts shared vignette, then parses each item independently.
+ * Returns an array of MCQ objects, each with caseVignette, questionSetId, itemNumber, totalItems.
  */
 export function parseQuestionSet(block, blockIndex) {
-  return parseQuestionSetBlock(block, blockIndex);
+  const lines = block.split('\n');
+
+  // 1. Extract vignette header and total items
+  const headerMatch = block.match(VIGNETTE_HEADER);
+  if (!headerMatch) {
+    return { error: `Block ${blockIndex + 1}: no vignette header found` };
+  }
+  const totalItems = parseInt(headerMatch[1], 10);
+  if (isNaN(totalItems) || totalItems < 1) {
+    return { error: `Block ${blockIndex + 1}: invalid item count in vignette header` };
+  }
+
+  // 2. Find where vignette text ends (at the first "Item X of Y" line)
+  let vignetteEndIdx = -1;
+  let headerLineIdx = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (VIGNETTE_HEADER.test(lines[i].trim())) {
+      headerLineIdx = i;
+    }
+    if (ITEM_HEADER.test(lines[i].trim())) {
+      vignetteEndIdx = i;
+      break;
+    }
+  }
+
+  // Vignette is everything between the header line and the first Item header
+  const vignetteStart = headerLineIdx >= 0 ? headerLineIdx + 1 : 0;
+  const vignetteEnd = vignetteEndIdx >= 0 ? vignetteEndIdx : lines.length;
+  let caseVignette = lines.slice(vignetteStart, vignetteEnd)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    // Remove the instruction lines about sequential ordering
+    .filter((l) => !/items?\s+in\s+the\s+set\s+must\s+be\s+answered/i.test(l))
+    .filter((l) => !/Once\s+you\s+click\s+Proceed/i.test(l))
+    .join('\n')
+    .trim();
+
+  if (!caseVignette) {
+    return { error: `Block ${blockIndex + 1}: question set has no vignette text` };
+  }
+
+  // 3. Split block into individual items by "Item X of Y"
+  const itemBlocks = [];
+  let currentItemStart = -1;
+  let currentItemNum = -1;
+
+  for (let i = 0; i < lines.length; i++) {
+    const itemMatch = lines[i].trim().match(ITEM_HEADER);
+    if (itemMatch) {
+      if (currentItemStart >= 0) {
+        itemBlocks.push({
+          itemNumber: currentItemNum,
+          text: lines.slice(currentItemStart, i).join('\n').trim(),
+        });
+      }
+      currentItemNum = parseInt(itemMatch[1], 10);
+      currentItemStart = i + 1; // Start after the "Item X of Y" line
+    }
+  }
+  // Push the last item
+  if (currentItemStart >= 0) {
+    itemBlocks.push({
+      itemNumber: currentItemNum,
+      text: lines.slice(currentItemStart).join('\n').trim(),
+    });
+  }
+
+  if (itemBlocks.length === 0) {
+    return { error: `Block ${blockIndex + 1}: question set has no items` };
+  }
+
+  // 4. Generate a shared questionSetId
+  const questionSetId = `qset_${blockIndex}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+  // 5. Parse each item
+  const results = [];
+  for (const item of itemBlocks) {
+    const parsed = parseQuestionSetItem(item.text, blockIndex, item.itemNumber);
+    if (parsed.error) {
+      results.push(parsed);
+      continue;
+    }
+    results.push({
+      ...parsed,
+      format: 'question_set',
+      caseVignette,
+      questionSetId,
+      itemNumber: item.itemNumber,
+      totalItems,
+    });
+  }
+
+  return { items: results };
+}
+
+/**
+ * Parse a single item within a question set.
+ * Similar to parseBlock but handles the specific format of question-set items
+ * (which often have "Correct answer is X" / "Correct: X" lines and poll percentages).
+ */
+function parseQuestionSetItem(text, blockIndex, itemNumber) {
+  const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+  if (lines.length < 2) {
+    return { error: `Block ${blockIndex + 1}, Item ${itemNumber}: insufficient content` };
+  }
+
+  // Gather question lines, option lines, correct answer, and explanation
+  const questionLines = [];
+  const optionLines = [];
+  let correctAnswerFromLabel = undefined;
+  let explanationStart = -1;
+  let phase = 'question'; // 'question' -> 'options' -> 'answer/explanation'
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+
+    // Check for explanation
+    if (/^Explanation/i.test(line)) {
+      explanationStart = i;
+      break;
+    }
+
+    // Check for correct answer line
+    const correctMatch = line.match(CORRECT_LABEL_BROAD);
+    if (correctMatch) {
+      correctAnswerFromLabel = 'ABCDEFGH'.indexOf(correctMatch[1].toUpperCase());
+      continue;
+    }
+
+    // Check for option line
+    if (/^[A-Ha-h][\.\)]\s/.test(line)) {
+      phase = 'options';
+      // Strip poll percentages like [9%] or [62%]
+      const cleaned = line.replace(/\s*\[\s*\d+%\s*\]\s*/g, '').trim();
+      optionLines.push(cleaned);
+      continue;
+    }
+
+    if (phase === 'question') {
+      questionLines.push(line);
+    }
+  }
+
+  const question = questionLines.join('\n').replace(QUESTION_PREFIX, '').trim();
+  if (!question) {
+    return { error: `Block ${blockIndex + 1}, Item ${itemNumber}: no question text` };
+  }
+
+  // Build options
+  let correctIndex = -1;
+  const options = [];
+  for (let i = 0; i < optionLines.length; i++) {
+    const line = optionLines[i];
+    if (isCorrectMarker(line)) {
+      if (correctIndex === -1) correctIndex = i;
+    }
+    options.push(normalizeOption(line));
+  }
+
+  if (correctIndex === -1 && correctAnswerFromLabel !== undefined && correctAnswerFromLabel >= 0) {
+    correctIndex = correctAnswerFromLabel;
+  }
+
+  if (options.length < 2) {
+    return { error: `Block ${blockIndex + 1}, Item ${itemNumber}: fewer than 2 options` };
+  }
+
+  if (correctIndex < 0 || correctIndex >= options.length) {
+    correctIndex = 0;
+  }
+
+  // Extract explanation
+  let explanation = '';
+  if (explanationStart >= 0 && explanationStart < lines.length) {
+    const explLines = [];
+    for (let j = explanationStart; j < lines.length; j++) {
+      const ln = lines[j];
+      if (CORRECT_LABEL_BROAD.test(ln)) continue;
+      explLines.push(ln.replace(/^Explanation\s*(\([^)]*\))?\s*:?\s*/i, ''));
+    }
+    explanation = explLines.filter(Boolean).join(' ').trim();
+  }
+
+  return {
+    question,
+    options,
+    correctIndex,
+    explanation,
+    partial: false,
+  };
 }
 
 // ============================================================================
@@ -486,27 +769,19 @@ export function splitBulkUnits(text) {
   let lastItemHasOptions = false;
   let lastItemHasExplanation = false;
 
-  function isQuestionSetIntroLine(line) {
-    if (!line) return false;
-    return QUESTION_SET_INTRO_REGEX.test(line) ||
-           QUESTIONS_REFER_TO_REGEX.test(line) ||
-           GENERAL_SET_INTRO_REGEX.test(line);
-  }
-
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const trimmedLine = line.trim();
 
-    // Check for question set header starting a new question set
-    if (isQuestionSetIntroLine(trimmedLine)) {
+    // Check for vignette header starting a new question set
+    const vignetteMatch = trimmedLine.match(VIGNETTE_HEADER);
+    if (vignetteMatch) {
       // Flush any previous unit
       if (currentUnitLines.length > 0) {
         flushUnit();
       }
       inQuestionSet = true;
-      const countMatch = trimmedLine.match(/(?:next\s+|following\s+)(\d+)\s+(?:items?|questions?)/i) ||
-                         trimmedLine.match(/(?:items?|questions?)\s+\d+\s*(?:-|to|through)\s*(\d+)/i);
-      expectedItems = countMatch ? parseInt(countMatch[1], 10) : 0;
+      expectedItems = parseInt(vignetteMatch[1], 10) || 0;
       itemsSeen = 0;
       lastItemHasOptions = false;
       lastItemHasExplanation = false;
@@ -516,12 +791,9 @@ export function splitBulkUnits(text) {
 
     // Track items within a question set
     if (inQuestionSet) {
-      const itemMatch = trimmedLine.match(ITEM_MARKER_REGEX);
+      const itemMatch = trimmedLine.match(ITEM_HEADER);
       if (itemMatch) {
         itemsSeen++;
-        if (itemMatch[2]) {
-          expectedItems = parseInt(itemMatch[2], 10);
-        }
         lastItemHasOptions = false;
         lastItemHasExplanation = false;
       } else {
@@ -535,8 +807,11 @@ export function splitBulkUnits(text) {
       currentUnitLines.push(line);
 
       // Check if we can complete the question set and flush
-      const targetCount = expectedItems > 0 ? expectedItems : 2;
-      if (itemsSeen >= targetCount && lastItemHasOptions && lastItemHasExplanation) {
+      // We only flush if:
+      // - We've seen all expected items
+      // - The last item has options AND (explanation or correct answer)
+      // - The next non-blank line clearly belongs to a new question or vignette
+      if (itemsSeen >= expectedItems && lastItemHasOptions && lastItemHasExplanation) {
         let j = i + 1;
         while (j < lines.length && !lines[j].trim()) {
           j++;
@@ -547,7 +822,7 @@ export function splitBulkUnits(text) {
         } else {
           const nextLine = lines[j].trim();
           const subsequentText = lines.slice(j, j + 10).join('\n');
-          const isNextQuestion = isQuestionSetIntroLine(nextLine) ||
+          const isNextQuestion = VIGNETTE_HEADER.test(nextLine) ||
             /^\d+[\.\)]\s/.test(nextLine) ||
             /^Q[\.\d]\s/i.test(nextLine) ||
             (hasOptionLine(subsequentText) && !/^[A-Ha-h][\.\)]\s/.test(nextLine) && !/^Explanation/i.test(nextLine));
@@ -571,8 +846,8 @@ export function splitBulkUnits(text) {
 
       if (j < lines.length && currentUnitLines.length > 0) {
         const nextLine = lines[j].trim();
-        // New question set -> definitely a boundary
-        if (isQuestionSetIntroLine(nextLine)) {
+        // New vignette -> definitely a boundary
+        if (VIGNETTE_HEADER.test(nextLine)) {
           flushUnit();
           continue;
         }
@@ -681,9 +956,7 @@ export function parseBulkMcqs(text) {
             correctIndex: item.correctIndex,
             explanation: item.explanation || '',
             format: item.format,
-            commonContext: item.commonContext,
             caseVignette: item.caseVignette,
-            instructions: item.instructions,
             questionSetId: item.questionSetId,
             itemNumber: item.itemNumber,
             totalItems: item.totalItems,
