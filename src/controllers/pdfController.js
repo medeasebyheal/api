@@ -14,6 +14,13 @@ import {
 } from '../config/r2.js';
 import { canAccessTopic, canAccessTopicWithFreeTrial, canAccessModule } from '../utils/access.js';
 import { isMobileClient } from '../utils/clientPlatform.js';
+import {
+  getPrimaryPdfUrl,
+  getFallbackPdfUrl,
+  extractR2PdfKey,
+  resolvePdfResource,
+  isR2Pdf,
+} from '../utils/pdfUrl.js';
 
 const MAX_PDF_SIZE_BYTES = 101 * 1024 * 1024; // 101 MB limit
 
@@ -96,10 +103,15 @@ export const getUploadUrl = async (req, res, next) => {
       expiresIn: 900,
     });
 
+    const primaryUrl = getPrimaryPdfUrl(r2Key);
+    const fallbackUrl = getFallbackPdfUrl(r2Key);
+
     return res.json({
       success: true,
       uploadUrl,
       r2Key,
+      publicUrl: primaryUrl,
+      fallbackUrl,
       moduleId: isModuleUpload ? moduleId : null,
       subjectId: isModuleUpload ? null : subjectId,
       topicId: hasTopicId ? topicId : null,
@@ -167,6 +179,7 @@ export const confirmUpload = async (req, res, next) => {
     }
 
     // 3. Create metadata record in MongoDB (ModuleResource, TopicResource, or SubjectResource)
+    const primaryUrl = getPrimaryPdfUrl(r2Key);
     let resource;
     if (isModuleUpload) {
       resource = await ModuleResource.create({
@@ -178,7 +191,7 @@ export const confirmUpload = async (req, res, next) => {
         fileSize: Number(fileSize) || 0,
         contentType: contentType || 'application/pdf',
         storageProvider: 'r2',
-        url: r2Key,
+        url: primaryUrl,
         mobileOnly: Boolean(mobileOnly),
       });
     } else if (hasTopicId) {
@@ -192,7 +205,7 @@ export const confirmUpload = async (req, res, next) => {
         fileSize: Number(fileSize) || 0,
         contentType: contentType || 'application/pdf',
         storageProvider: 'r2',
-        url: r2Key,
+        url: primaryUrl,
         mobileOnly: Boolean(mobileOnly),
       });
     } else {
@@ -205,7 +218,7 @@ export const confirmUpload = async (req, res, next) => {
         fileSize: Number(fileSize) || 0,
         contentType: contentType || 'application/pdf',
         storageProvider: 'r2',
-        url: r2Key,
+        url: primaryUrl,
         mobileOnly: Boolean(mobileOnly),
       });
     }
@@ -213,7 +226,7 @@ export const confirmUpload = async (req, res, next) => {
     return res.status(201).json({
       success: true,
       message: 'PDF upload confirmed and saved successfully.',
-      resource,
+      resource: resolvePdfResource(resource),
     });
   } catch (err) {
     next(err);
@@ -284,21 +297,19 @@ export const getViewUrl = async (req, res, next) => {
       }
     }
 
-    // 4. Generate presigned GET URL for R2 objects, or return raw URL for Google Drive / external links
-    const isExternalUrl = typeof resource.url === 'string' && (resource.url.startsWith('http://') || resource.url.startsWith('https://'));
-    const isR2Key = !!resource.r2Key || (typeof resource.url === 'string' && resource.url.startsWith('pdfs/'));
-
-    if (isR2Key && !isExternalUrl) {
-      const key = resource.r2Key || resource.url;
-      const expiresIn = 1800; // 30 minutes
-      const viewUrl = await generatePresignedViewUrl({ key, expiresIn });
+    // 4. Return primary custom-domain URL for R2 objects with fallback, or raw URL for Google Drive / external links
+    if (isR2Pdf(resource)) {
+      const key = extractR2PdfKey(resource);
+      const primaryUrl = getPrimaryPdfUrl(key);
+      const fallbackUrl = getFallbackPdfUrl(key);
 
       return res.json({
         success: true,
-        viewUrl,
+        viewUrl: primaryUrl,
+        primaryUrl,
+        fallbackUrl,
         title: resource.title,
         resourceId: resource._id,
-        expiresAt: Date.now() + expiresIn * 1000,
         storageProvider: 'r2',
       });
     }
@@ -345,10 +356,10 @@ export const deletePdf = async (req, res, next) => {
     }
 
     // 2. Delete from R2 if stored in R2
-    if (resource.r2Key || (resource.storageProvider === 'r2' && resource.url?.startsWith('pdfs/'))) {
-      const key = resource.r2Key || resource.url;
+    const r2Key = extractR2PdfKey(resource);
+    if (r2Key) {
       try {
-        await deleteR2Object({ key });
+        await deleteR2Object({ key: r2Key });
       } catch (r2Err) {
         console.error('Failed to delete object from Cloudflare R2:', r2Err);
         return res.status(500).json({

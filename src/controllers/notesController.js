@@ -6,6 +6,12 @@ import { canAccessTopic, canAccessTopicWithFreeTrial } from '../utils/access.js'
 import { getGoogleDrivePreviewUrl, extractGoogleDriveFileId } from '../utils/driveUtils.js';
 import { generatePresignedViewUrl } from '../config/r2.js';
 import { isMobileClient } from '../utils/clientPlatform.js';
+import {
+  getPrimaryPdfUrl,
+  getFallbackPdfUrl,
+  extractR2PdfKey,
+  isR2Pdf,
+} from '../utils/pdfUrl.js';
 
 /**
  * Controller to fetch notes for a specific course and lesson.
@@ -66,6 +72,7 @@ export const getNotes = async (req, res, next) => {
     let driveFileId = topic.driveFileId;
     let noteTitle = topic.noteTitle?.trim() || `${topic.name} Notes`;
     let previewUrl = null;
+    let fallbackUrl = null;
     let provider = 'external';
 
     // If a specific resource ID was requested, check TopicResource
@@ -80,9 +87,10 @@ export const getNotes = async (req, res, next) => {
           });
         }
         noteTitle = resource.title || noteTitle;
-        if (resource.r2Key || resource.storageProvider === 'r2' || resource.url?.startsWith('pdfs/')) {
-          const key = resource.r2Key || resource.url;
-          previewUrl = await generatePresignedViewUrl({ key, expiresIn: 1800 });
+        if (isR2Pdf(resource)) {
+          const key = extractR2PdfKey(resource);
+          previewUrl = getPrimaryPdfUrl(key);
+          fallbackUrl = getFallbackPdfUrl(key);
           provider = 'r2';
         } else {
           const extractedId = extractGoogleDriveFileId(resource.url);
@@ -119,6 +127,7 @@ export const getNotes = async (req, res, next) => {
       lessonTitle: topic.name,
       noteTitle,
       previewUrl,
+      fallbackUrl,
       provider,
     });
   } catch (err) {

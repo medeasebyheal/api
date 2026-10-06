@@ -14,6 +14,7 @@ import { CompletedTopic } from '../models/CompletedTopic.js';
 import mongoose from 'mongoose';
 import { canAccessTopic, canAccessTopicWithFreeTrial, canAccessModule } from '../utils/access.js';
 import { isMobileClient } from '../utils/clientPlatform.js';
+import { resolvePdfResources } from '../utils/pdfUrl.js';
 
 export const listProff = async (req, res, next) => {
   try {
@@ -308,7 +309,7 @@ export const listTopicResources = async (req, res, next) => {
       .sort({ createdAt: 1 })
       .lean();
 
-    res.json(resources);
+    res.json(resolvePdfResources(resources));
   } catch (err) {
     next(err);
   }
@@ -329,7 +330,7 @@ export const listSubjectResources = async (req, res, next) => {
       .sort({ createdAt: 1 })
       .lean();
 
-    res.json(resources);
+    res.json(resolvePdfResources(resources));
   } catch (err) {
     next(err);
   }
@@ -350,7 +351,7 @@ export const listModuleResources = async (req, res, next) => {
       .sort({ createdAt: 1 })
       .lean();
 
-    res.json(resources);
+    res.json(resolvePdfResources(resources));
   } catch (err) {
     next(err);
   }

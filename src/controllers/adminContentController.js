@@ -9,6 +9,7 @@ import { TopicResource } from '../models/TopicResource.js';
 import { SubjectResource } from '../models/SubjectResource.js';
 import { ModuleResource } from '../models/ModuleResource.js';
 import { deleteR2Object } from '../config/r2.js';
+import { resolvePdfResource, resolvePdfResources, extractR2PdfKey, isR2Pdf } from '../utils/pdfUrl.js';
 import { Ospe } from '../models/Ospe.js';
 import { ProffStructure } from '../models/ProffStructure.js';
 import { ProffMcq } from '../models/ProffMcq.js';
@@ -567,7 +568,7 @@ export const deleteOneShotLecture = async (req, res, next) => {
 export const listTopicResources = async (req, res, next) => {
   try {
     const resources = await TopicResource.find({ topic: req.params.topicId }).sort({ createdAt: 1 }).lean();
-    res.json(resources);
+    res.json(resolvePdfResources(resources));
   } catch (err) {
     next(err);
   }
@@ -586,16 +587,19 @@ export const createTopicResource = async (req, res, next) => {
     }
     if (!url) return res.status(400).json({ message: type === 'pdf' ? 'PDF file or url required' : 'url required for link' });
 
-    const isExternal = typeof url === 'string' && (url.startsWith('http://') || url.startsWith('https://'));
+    const isR2 = isR2Pdf(url);
+    const key = isR2 ? extractR2PdfKey(url) : undefined;
+    const isExternal = !isR2 && typeof url === 'string' && (url.startsWith('http://') || url.startsWith('https://'));
     const resource = await TopicResource.create({
       topic: req.params.topicId,
       type,
       title: title.trim(),
       url,
-      storageProvider: isExternal ? 'external' : 'r2',
+      r2Key: key,
+      storageProvider: isR2 ? 'r2' : (isExternal ? 'external' : 'r2'),
       mobileOnly: Boolean(mobileOnly),
     });
-    res.status(201).json(resource);
+    res.status(201).json(resolvePdfResource(resource));
   } catch (err) {
     next(err);
   }
@@ -608,7 +612,10 @@ export const updateTopicResource = async (req, res, next) => {
     if (title != null) resource.title = title.trim();
     if (url != null) {
       resource.url = url.trim();
-      if (url.trim().startsWith('http://') || url.trim().startsWith('https://')) {
+      if (isR2Pdf(resource.url)) {
+        resource.storageProvider = 'r2';
+        resource.r2Key = extractR2PdfKey(resource.url);
+      } else if (url.trim().startsWith('http://') || url.trim().startsWith('https://')) {
         resource.storageProvider = 'external';
         resource.r2Key = undefined;
       }
@@ -617,7 +624,7 @@ export const updateTopicResource = async (req, res, next) => {
       resource.mobileOnly = Boolean(mobileOnly);
     }
     await resource.save();
-    res.json(resource);
+    res.json(resolvePdfResource(resource));
   } catch (err) {
     next(err);
   }
@@ -627,8 +634,8 @@ export const deleteTopicResource = async (req, res, next) => {
     const resource = await TopicResource.findOne({ _id: req.params.resourceId, topic: req.params.topicId });
     if (!resource) return res.status(404).json({ message: 'Topic resource not found' });
 
-    if (resource.r2Key || (resource.storageProvider === 'r2' && resource.url?.startsWith('pdfs/'))) {
-      const key = resource.r2Key || resource.url;
+    const key = extractR2PdfKey(resource);
+    if (key) {
       try {
         await deleteR2Object({ key });
       } catch (r2Err) {
@@ -649,7 +656,7 @@ export const deleteTopicResource = async (req, res, next) => {
 export const listSubjectResources = async (req, res, next) => {
   try {
     const resources = await SubjectResource.find({ subject: req.params.subjectId }).sort({ createdAt: 1 }).lean();
-    res.json(resources);
+    res.json(resolvePdfResources(resources));
   } catch (err) {
     next(err);
   }
@@ -668,16 +675,19 @@ export const createSubjectResource = async (req, res, next) => {
     }
     if (!url) return res.status(400).json({ message: type === 'pdf' ? 'PDF file or url required' : 'url required for link' });
 
-    const isExternal = typeof url === 'string' && (url.startsWith('http://') || url.startsWith('https://'));
+    const isR2 = isR2Pdf(url);
+    const key = isR2 ? extractR2PdfKey(url) : undefined;
+    const isExternal = !isR2 && typeof url === 'string' && (url.startsWith('http://') || url.startsWith('https://'));
     const resource = await SubjectResource.create({
       subject: req.params.subjectId,
       type,
       title: title.trim(),
       url,
-      storageProvider: isExternal ? 'external' : 'r2',
+      r2Key: key,
+      storageProvider: isR2 ? 'r2' : (isExternal ? 'external' : 'r2'),
       mobileOnly: Boolean(mobileOnly),
     });
-    res.status(201).json(resource);
+    res.status(201).json(resolvePdfResource(resource));
   } catch (err) {
     next(err);
   }
@@ -690,7 +700,10 @@ export const updateSubjectResource = async (req, res, next) => {
     if (title != null) resource.title = title.trim();
     if (url != null) {
       resource.url = url.trim();
-      if (url.trim().startsWith('http://') || url.trim().startsWith('https://')) {
+      if (isR2Pdf(resource.url)) {
+        resource.storageProvider = 'r2';
+        resource.r2Key = extractR2PdfKey(resource.url);
+      } else if (url.trim().startsWith('http://') || url.trim().startsWith('https://')) {
         resource.storageProvider = 'external';
         resource.r2Key = undefined;
       }
@@ -699,7 +712,7 @@ export const updateSubjectResource = async (req, res, next) => {
       resource.mobileOnly = Boolean(mobileOnly);
     }
     await resource.save();
-    res.json(resource);
+    res.json(resolvePdfResource(resource));
   } catch (err) {
     next(err);
   }
@@ -709,8 +722,8 @@ export const deleteSubjectResource = async (req, res, next) => {
     const resource = await SubjectResource.findOne({ _id: req.params.resourceId, subject: req.params.subjectId });
     if (!resource) return res.status(404).json({ message: 'Subject resource not found' });
 
-    if (resource.r2Key || (resource.storageProvider === 'r2' && resource.url?.startsWith('pdfs/'))) {
-      const key = resource.r2Key || resource.url;
+    const key = extractR2PdfKey(resource);
+    if (key) {
       try {
         await deleteR2Object({ key });
       } catch (r2Err) {
@@ -731,7 +744,7 @@ export const deleteSubjectResource = async (req, res, next) => {
 export const listModuleResources = async (req, res, next) => {
   try {
     const resources = await ModuleResource.find({ module: req.params.moduleId }).sort({ createdAt: 1 }).lean();
-    res.json(resources);
+    res.json(resolvePdfResources(resources));
   } catch (err) {
     next(err);
   }
@@ -750,16 +763,19 @@ export const createModuleResource = async (req, res, next) => {
     }
     if (!url) return res.status(400).json({ message: type === 'pdf' ? 'PDF file or url required' : 'url required for link' });
 
-    const isExternal = typeof url === 'string' && (url.startsWith('http://') || url.startsWith('https://'));
+    const isR2 = isR2Pdf(url);
+    const key = isR2 ? extractR2PdfKey(url) : undefined;
+    const isExternal = !isR2 && typeof url === 'string' && (url.startsWith('http://') || url.startsWith('https://'));
     const resource = await ModuleResource.create({
       module: req.params.moduleId,
       type,
       title: title.trim(),
       url,
-      storageProvider: isExternal ? 'external' : 'r2',
+      r2Key: key,
+      storageProvider: isR2 ? 'r2' : (isExternal ? 'external' : 'r2'),
       mobileOnly: Boolean(mobileOnly),
     });
-    res.status(201).json(resource);
+    res.status(201).json(resolvePdfResource(resource));
   } catch (err) {
     next(err);
   }
@@ -772,7 +788,10 @@ export const updateModuleResource = async (req, res, next) => {
     if (title != null) resource.title = title.trim();
     if (url != null) {
       resource.url = url.trim();
-      if (url.trim().startsWith('http://') || url.trim().startsWith('https://')) {
+      if (isR2Pdf(resource.url)) {
+        resource.storageProvider = 'r2';
+        resource.r2Key = extractR2PdfKey(resource.url);
+      } else if (url.trim().startsWith('http://') || url.trim().startsWith('https://')) {
         resource.storageProvider = 'external';
         resource.r2Key = undefined;
       }
@@ -781,7 +800,7 @@ export const updateModuleResource = async (req, res, next) => {
       resource.mobileOnly = Boolean(mobileOnly);
     }
     await resource.save();
-    res.json(resource);
+    res.json(resolvePdfResource(resource));
   } catch (err) {
     next(err);
   }
@@ -791,8 +810,8 @@ export const deleteModuleResource = async (req, res, next) => {
     const resource = await ModuleResource.findOne({ _id: req.params.resourceId, module: req.params.moduleId });
     if (!resource) return res.status(404).json({ message: 'Module resource not found' });
 
-    if (resource.r2Key || (resource.storageProvider === 'r2' && resource.url?.startsWith('pdfs/'))) {
-      const key = resource.r2Key || resource.url;
+    const key = extractR2PdfKey(resource);
+    if (key) {
       try {
         await deleteR2Object({ key });
       } catch (r2Err) {
