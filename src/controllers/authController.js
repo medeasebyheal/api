@@ -9,6 +9,16 @@ import { sendRegistrationConfirmation, sendOtpVerification } from '../utils/emai
 import { uploadToCloudinary } from '../config/cloudinary.js';
 import { Session } from '../models/Session.js';
 import { PasswordResetToken } from '../models/PasswordResetToken.js';
+import { Bookmark } from '../models/Bookmark.js';
+import { CompletedTopic } from '../models/CompletedTopic.js';
+import { ContentVisit } from '../models/ContentVisit.js';
+import { CustomTest } from '../models/CustomTest.js';
+import { FounderPostRead } from '../models/FounderPostRead.js';
+import { McqAttempt } from '../models/McqAttempt.js';
+import { McqReport } from '../models/McqReport.js';
+import { OspeAttempt } from '../models/OspeAttempt.js';
+import { Payment } from '../models/Payment.js';
+import { TopicAttempt } from '../models/TopicAttempt.js';
 import { sendPasswordResetEmail } from '../utils/email.js';
 import { getReviewerEmail } from '../utils/access.js';
 
@@ -507,6 +517,60 @@ export const removeTrustedDevice = async (req, res, next) => {
     await Session.updateMany({ user: req.user._id, deviceId }, { valid: false });
 
     res.json({ message: 'Device removed successfully' });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const deleteAccount = async (req, res, next) => {
+  try {
+    const userId = req.user?._id;
+    if (!userId) {
+      return res.status(401).json({ message: 'Authentication required' });
+    }
+
+    const user = await User.findById(userId);
+    if (!user) {
+      return res.status(404).json({ message: 'User not found' });
+    }
+
+    // Defensive check: Do not allow deletion of superadmin or dedicated Google Play reviewer account
+    const reviewerEmail = getReviewerEmail();
+    const isReviewer =
+      (user.isReviewer === true || (user.email || '').toLowerCase().trim() === reviewerEmail) &&
+      (user.email || '').toLowerCase().trim() === reviewerEmail;
+
+    if (user.role === 'superadmin' || isReviewer) {
+      return res.status(403).json({
+        message: 'This administrative or review account cannot be deleted.'
+      });
+    }
+
+    // Permanently remove all user-owned data across all collections
+    await Promise.all([
+      Session.deleteMany({ user: userId }),
+      OtpVerification.deleteMany({ email: user.email }),
+      PasswordResetToken.deleteMany({ user: userId }),
+      UserPackage.deleteMany({ user: userId }),
+      Payment.deleteMany({ user: userId }),
+      Bookmark.deleteMany({ user: userId }),
+      CompletedTopic.deleteMany({ user: userId }),
+      ContentVisit.deleteMany({ user: userId }),
+      CustomTest.deleteMany({ user: userId }),
+      McqAttempt.deleteMany({ user: userId }),
+      OspeAttempt.deleteMany({ user: userId }),
+      TopicAttempt.deleteMany({ user: userId }),
+      FounderPostRead.deleteMany({ userId: userId }),
+      McqReport.deleteMany({ user: userId }),
+    ]);
+
+    // Permanently delete user record from database
+    await User.deleteOne({ _id: userId });
+
+    res.json({
+      success: true,
+      message: 'Your account and all associated data have been permanently deleted.'
+    });
   } catch (err) {
     next(err);
   }

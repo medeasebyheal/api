@@ -3,7 +3,7 @@ import multer from 'multer';
 import { body, validationResult } from 'express-validator';
 import { auth } from '../middleware/auth.js';
 import { authApiLimiter } from '../middleware/publicRateLimit.js';
-import { register, login, me, createAdmin, verifyOtp, updateProfile, updateProfilePicture, logout, forgotPassword, resetPassword, pingStreak, verifyLogin2FA, removeTrustedDevice } from '../controllers/authController.js';
+import { register, login, me, createAdmin, verifyOtp, updateProfile, updateProfilePicture, logout, forgotPassword, resetPassword, pingStreak, verifyLogin2FA, removeTrustedDevice, deleteAccount } from '../controllers/authController.js';
 
 const router = Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 2 * 1024 * 1024 } });
@@ -77,6 +77,9 @@ router.patch(
 router.delete('/trusted-devices/:deviceId', auth, removeTrustedDevice);
 
 router.post('/logout', auth, logout);
+router.delete('/delete-account', auth, deleteAccount);
+router.post('/delete-account', auth, deleteAccount);
+router.delete('/account', auth, deleteAccount);
 router.post('/forgot-password', authApiLimiter, [
   body('email').isEmail().normalizeEmail().withMessage('Valid email required'),
 ], validate, forgotPassword);
