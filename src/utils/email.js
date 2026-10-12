@@ -85,11 +85,20 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
+function getFromAddress() {
+  const from = (process.env.EMAIL_FROM || process.env.RESEND_FROM || 'hello@medeasebyheal.com').trim();
+  if (from.includes('<') && from.includes('>')) {
+    return from;
+  }
+  return `MEDEASE <${from}>`;
+}
+
 export async function sendEmail({ to, subject, text, html }) {
+  const fromAddress = getFromAddress();
+
   // 1. Resend HTTP API (Runs over HTTPS port 443, unaffected by cloud provider SMTP port restrictions)
   if (process.env.RESEND_API_KEY) {
     try {
-      const fromAddress = process.env.EMAIL_FROM || process.env.RESEND_FROM || 'MEDEASE <notifications@medeasebyheal.com>';
       const response = await fetch('https://api.resend.com/emails', {
         method: 'POST',
         headers: {
@@ -119,14 +128,14 @@ export async function sendEmail({ to, subject, text, html }) {
 
   // 2. Nodemailer SMTP (smtp.gmail.com or custom SMTP host)
   const trans = getTransporter();
-  const fromUser = process.env.EMAIL_FROM || process.env.GMAIL_USER || process.env.SMTP_USER || process.env.EMAIL_USER;
-  if (!trans || !fromUser) {
+  const authUser = process.env.GMAIL_USER || process.env.SMTP_USER || process.env.EMAIL_USER;
+  if (!trans || !authUser) {
     console.error('[EMAIL ERROR] Transporter not configured. Check GMAIL_USER and GMAIL_APP_PASSWORD environment variables.');
     return { sent: false, error: 'Email not configured on server (missing GMAIL_USER or GMAIL_APP_PASSWORD)' };
   }
   try {
     const info = await trans.sendMail({
-      from: `MEDEASE <${fromUser}>`,
+      from: fromAddress,
       to,
       subject,
       text: text || undefined,
