@@ -12,12 +12,19 @@ if (!cached) {
 
 // Global safety plugin: prevent queries from hanging indefinitely on stalled connections
 mongoose.plugin((schema) => {
-  schema.pre(['find', 'findOne', 'findOneAndUpdate', 'countDocuments', 'aggregate'], function () {
-    if (this && this.options && !this.options.maxTimeMS) {
+  schema.pre(['find', 'findOne', 'findOneAndUpdate', 'countDocuments'], function () {
+    if (typeof this.maxTimeMS === 'function' && !this.options?.maxTimeMS) {
       this.maxTimeMS(8000);
     }
   });
+
+  schema.pre('aggregate', function () {
+    if (typeof this.option === 'function' && !this.options?.maxTimeMS) {
+      this.option({ maxTimeMS: 8000 });
+    }
+  });
 });
+
 
 export const connectDB = async () => {
   // If connection is already open and ready, reuse it
