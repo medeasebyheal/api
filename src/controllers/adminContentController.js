@@ -196,6 +196,25 @@ export const listAllModules = async (req, res, next) => {
 export const listSubjects = async (req, res, next) => {
   try {
     const subjects = await Subject.find({ module: req.params.moduleId }).sort({ createdAt: 1 }).lean();
+    const subjectIds = subjects.map((s) => s._id);
+    if (subjectIds.length > 0) {
+      const [ospeCounts, mcqCounts] = await Promise.all([
+        Ospe.aggregate([
+          { $match: { subject: { $in: subjectIds }, topic: { $in: [null, undefined] }, deleted: { $ne: true } } },
+          { $group: { _id: '$subject', count: { $sum: 1 } } },
+        ]),
+        Mcq.aggregate([
+          { $match: { subject: { $in: subjectIds }, topic: { $in: [null, undefined] }, deleted: { $ne: true } } },
+          { $group: { _id: '$subject', count: { $sum: 1 } } },
+        ]),
+      ]);
+      const ospeMap = Object.fromEntries(ospeCounts.map((c) => [c._id.toString(), c.count]));
+      const mcqMap = Object.fromEntries(mcqCounts.map((c) => [c._id.toString(), c.count]));
+      subjects.forEach((s) => {
+        s.ospeCount = ospeMap[s._id.toString()] ?? 0;
+        s.mcqCount = mcqMap[s._id.toString()] ?? 0;
+      });
+    }
     res.json(subjects);
   } catch (err) {
     next(err);
@@ -203,7 +222,7 @@ export const listSubjects = async (req, res, next) => {
 };
 export const createSubject = async (req, res, next) => {
   try {
-    const { oneShotTitle, youtubeUrl, ...subjectBody } = req.body;
+    const { oneShotTitle, youtubeUrl, ospes, ...subjectBody } = req.body;
     const sub = await Subject.create({ ...subjectBody, module: req.params.moduleId });
     const mod = await Module.findById(req.params.moduleId);
     if (mod) {
@@ -218,6 +237,17 @@ export const createSubject = async (req, res, next) => {
         title: String(oneShotTitle).trim(),
         youtubeUrl: String(youtubeUrl).trim(),
       });
+    }
+    if (Array.isArray(ospes) && ospes.length > 0) {
+      const ospeDocs = ospes.filter((o) => o && o.name).map((o) => ({
+        ...o,
+        subject: sub._id,
+        module: sub.module,
+        topic: null,
+      }));
+      if (ospeDocs.length > 0) {
+        await Ospe.insertMany(ospeDocs);
+      }
     }
     res.status(201).json(sub);
   } catch (err) {
@@ -257,6 +287,7 @@ export const deleteSubject = async (req, res, next) => {
     if (!sub) return res.status(404).json({ message: 'Subject not found' });
     await OneShotLecture.updateMany({ subject: sub._id }, softDeleteSet);
     await SubjectResource.updateMany({ subject: sub._id }, softDeleteSet);
+    await Ospe.updateMany({ subject: sub._id }, softDeleteSet);
     await Subject.findByIdAndUpdate(req.params.id, softDeleteSet, { new: true });
     await Module.updateOne({ _id: sub.module }, { $pull: { subjectIds: sub._id } });
     res.json({ message: 'Deleted' });
@@ -280,6 +311,25 @@ export const listAllSubjects = async (req, res, next) => {
 export const listTopics = async (req, res, next) => {
   try {
     const topics = await Topic.find({ subject: req.params.subjectId }).sort({ createdAt: 1 }).lean();
+    const topicIds = topics.map((t) => t._id);
+    if (topicIds.length > 0) {
+      const [mcqCounts, ospeCounts] = await Promise.all([
+        Mcq.aggregate([
+          { $match: { topic: { $in: topicIds }, deleted: { $ne: true } } },
+          { $group: { _id: '$topic', count: { $sum: 1 } } },
+        ]),
+        Ospe.aggregate([
+          { $match: { topic: { $in: topicIds }, deleted: { $ne: true } } },
+          { $group: { _id: '$topic', count: { $sum: 1 } } },
+        ]),
+      ]);
+      const mcqMap = Object.fromEntries(mcqCounts.map((c) => [c._id.toString(), c.count]));
+      const ospeMap = Object.fromEntries(ospeCounts.map((c) => [c._id.toString(), c.count]));
+      topics.forEach((t) => {
+        t.mcqCount = mcqMap[t._id.toString()] ?? 0;
+        t.ospeCount = ospeMap[t._id.toString()] ?? 0;
+      });
+    }
     res.json(topics);
   } catch (err) {
     next(err);
@@ -287,7 +337,8 @@ export const listTopics = async (req, res, next) => {
 };
 export const createTopic = async (req, res, next) => {
   try {
-    const payload = { ...req.body, subject: req.params.subjectId };
+    const { ospes, ...rest } = req.body;
+    const payload = { ...rest, subject: req.params.subjectId };
     if (payload.driveUrl !== undefined) {
       const fileId = extractGoogleDriveFileId(payload.driveUrl);
       payload.driveFileId = fileId;
@@ -298,6 +349,17 @@ export const createTopic = async (req, res, next) => {
       sub.topicIds = sub.topicIds || [];
       sub.topicIds.push(topic._id);
       await sub.save();
+    }
+    if (Array.isArray(ospes) && ospes.length > 0) {
+      const ospeDocs = ospes.filter((o) => o && o.name).map((o) => ({
+        ...o,
+        topic: topic._id,
+        subject: sub?._id || req.params.subjectId,
+        module: sub?.module,
+      }));
+      if (ospeDocs.length > 0) {
+        await Ospe.insertMany(ospeDocs);
+      }
     }
     res.status(201).json(topic);
   } catch (err) {
@@ -324,6 +386,7 @@ export const deleteTopic = async (req, res, next) => {
     if (!topic) return res.status(404).json({ message: 'Topic not found' });
     await Mcq.updateMany({ topic: topic._id }, softDeleteSet);
     await TopicResource.updateMany({ topic: topic._id }, softDeleteSet);
+    await Ospe.updateMany({ topic: topic._id }, softDeleteSet);
     await Topic.findByIdAndUpdate(req.params.id, softDeleteSet, { new: true });
     await Subject.updateOne({ _id: topic.subject }, { $pull: { topicIds: topic._id } });
     res.json({ message: 'Deleted' });
@@ -338,12 +401,18 @@ export const listAllTopics = async (req, res, next) => {
       .populate({ path: 'subject', select: 'name module', populate: { path: 'module', select: 'name year', populate: { path: 'year', select: 'name _id' } } })
       .lean();
     const topicIds = topics.map((t) => t._id);
-    const counts =
-      topicIds.length > 0
-        ? await Mcq.aggregate([{ $match: { topic: { $in: topicIds }, deleted: { $ne: true } } }, { $group: { _id: '$topic', count: { $sum: 1 } } }])
-        : [];
-    const countMap = Object.fromEntries(counts.map((c) => [c._id.toString(), c.count]));
-    topics.forEach((t) => (t.mcqCount = countMap[t._id.toString()] ?? 0));
+    if (topicIds.length > 0) {
+      const [mcqCounts, ospeCounts] = await Promise.all([
+        Mcq.aggregate([{ $match: { topic: { $in: topicIds }, deleted: { $ne: true } } }, { $group: { _id: '$topic', count: { $sum: 1 } } }]),
+        Ospe.aggregate([{ $match: { topic: { $in: topicIds }, deleted: { $ne: true } } }, { $group: { _id: '$topic', count: { $sum: 1 } } }]),
+      ]);
+      const mcqMap = Object.fromEntries(mcqCounts.map((c) => [c._id.toString(), c.count]));
+      const ospeMap = Object.fromEntries(ospeCounts.map((c) => [c._id.toString(), c.count]));
+      topics.forEach((t) => {
+        t.mcqCount = mcqMap[t._id.toString()] ?? 0;
+        t.ospeCount = ospeMap[t._id.toString()] ?? 0;
+      });
+    }
     res.json(topics);
   } catch (err) {
     next(err);
@@ -370,7 +439,7 @@ export const getMcq = async (req, res, next) => {
 };
 export const createMcq = async (req, res, next) => {
   try {
-    let payload = { ...req.body, topic: req.params.topicId };
+    let payload = { type: 'guess_until_correct', ...req.body, topic: req.params.topicId };
     if (isTableBasedQuestion(payload)) {
       const validation = validateAndNormalizeTableQuestion(payload);
       if (!validation.valid) {
@@ -417,9 +486,10 @@ export const deleteMcq = async (req, res, next) => {
 export const parseBulkMcqsPreview = async (req, res, next) => {
   try {
     const rawText = req.body.text || req.body.raw || '';
+    const requestedType = req.body.type || 'guess_until_correct';
     let mcqs, errors, partialBlockIndices, source, usage;
     try {
-      ({ mcqs, errors, partialBlockIndices, source, usage } = await parseBulkMcqs(rawText));
+      ({ mcqs, errors, partialBlockIndices, source, usage } = await parseBulkMcqs(rawText, requestedType));
     } catch (err) {
       if (err.isGeminiExhausted) {
         return res.status(429).json({ message: err.message, resetAt: err.resetAt });
@@ -437,6 +507,7 @@ export const parseBulkMcqsPreview = async (req, res, next) => {
 };
 export const bulkCreateMcqs = async (req, res, next) => {
   try {
+    const requestedType = req.body.type || 'guess_until_correct';
     // Support two modes:
     // 1) Client provides parsed MCQs in req.body.mcqs => use them directly (no parsing / OpenAI call)
     // 2) Fallback: parse raw text in req.body.text (legacy)
@@ -444,14 +515,14 @@ export const bulkCreateMcqs = async (req, res, next) => {
     let mcqs, errors, partialBlockIndices, source, usage;
     if (providedMcqs) {
       mcqs = providedMcqs;
-      errors = [];
-      partialBlockIndices = [];
-      source = 'client';
-      usage = null;
+      errors = req.body.errors || [];
+      partialBlockIndices = req.body.partialBlockIndices || [];
+      source = req.body.source || 'client';
+      usage = req.body.usage || null;
     } else {
       const rawText = req.body.text || req.body.raw || '';
       try {
-        ({ mcqs, errors, partialBlockIndices, source, usage } = await parseBulkMcqs(rawText));
+        ({ mcqs, errors, partialBlockIndices, source, usage } = await parseBulkMcqs(rawText, requestedType));
       } catch (err) {
         if (err.isGeminiExhausted) {
           return res.status(429).json({ message: err.message, resetAt: err.resetAt });
@@ -463,23 +534,37 @@ export const bulkCreateMcqs = async (req, res, next) => {
       }
     }
 
-    const docsToInsert = mcqs.map((m) => ({
-      topic: req.params.topicId,
-      mcqSet: req.body.mcqSet || '',
-      question: m.question,
-      options: m.options,
-      correctIndex: m.correctIndex ?? 0,
-      explanation: m.explanation || '',
-      type: m.imageUrl ? 'image' : (req.body.type || 'text'),
-      imageUrl: m.imageUrl || undefined,
-      explanationImageUrl: m.explanationImageUrl || undefined,
-      format: m.format || undefined,
-      tableData: m.tableData || undefined,
-      caseVignette: m.caseVignette || undefined,
-      questionSetId: m.questionSetId || undefined,
-      itemNumber: m.itemNumber ?? undefined,
-      totalItems: m.totalItems ?? undefined,
-    }));
+    const docsToInsert = mcqs.map((m) => {
+      let resolvedType = requestedType;
+      if (m.imageUrl) {
+        resolvedType = 'image';
+      } else if (m.format === 'table' || m.questionType === 'TABLE_BASED' || isTableBasedQuestion(m)) {
+        resolvedType = 'table_based';
+      } else if (req.body.type) {
+        resolvedType = req.body.type;
+      } else if (m.type && ['guess_until_correct', 'text', 'image', 'table_based'].includes(m.type)) {
+        resolvedType = m.type;
+      }
+
+      return {
+        topic: req.params.topicId,
+        mcqSet: (m.mcqSet || req.body.mcqSet || '').trim(),
+        question: m.question,
+        options: Array.isArray(m.options) ? m.options.map(normalizeMcqOption) : [],
+        correctIndex: m.correctIndex ?? 0,
+        explanation: m.explanation || '',
+        type: resolvedType,
+        imageUrl: m.imageUrl || undefined,
+        explanationImageUrl: m.explanationImageUrl || undefined,
+        format: m.format || undefined,
+        tableData: m.tableData || undefined,
+        table: m.table || undefined,
+        caseVignette: m.caseVignette || undefined,
+        questionSetId: m.questionSetId || undefined,
+        itemNumber: m.itemNumber ?? undefined,
+        totalItems: m.totalItems ?? undefined,
+      };
+    });
     const created = docsToInsert.length > 0 ? await Mcq.insertMany(docsToInsert) : [];
     res.status(201).json({ created: created.length, errors, partialBlockIndices: partialBlockIndices || [], mcqs: created, source: source || null, usage: usage || null });
   } catch (err) {
@@ -512,6 +597,150 @@ export const deleteMcqSet = async (req, res, next) => {
 
     const result = await Mcq.updateMany(
       { topic: topicId, mcqSet: setName, deleted: { $ne: true } },
+      { $set: { deleted: true, deletedAt: new Date() } }
+    );
+    res.json({ deleted: result.modifiedCount });
+  } catch (err) {
+    next(err);
+  }
+};
+
+// Subject-level MCQs (Direct under subject, used for Proff Buster & general subject sets)
+export const listSubjectMcqs = async (req, res, next) => {
+  try {
+    const mcqs = await Mcq.find({ subject: req.params.subjectId, deleted: { $ne: true } }).sort({ createdAt: 1 }).lean();
+    res.json(mcqs);
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const getSubjectMcq = async (req, res, next) => {
+  try {
+    const mcq = await Mcq.findOne({ _id: req.params.mcqId, subject: req.params.subjectId, deleted: { $ne: true } }).lean();
+    if (!mcq) return res.status(404).json({ message: 'MCQ not found' });
+    res.json(mcq);
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const createSubjectMcq = async (req, res, next) => {
+  try {
+    let payload = { type: 'guess_until_correct', ...req.body, subject: req.params.subjectId, topic: null };
+    if (isTableBasedQuestion(payload)) {
+      const validation = validateAndNormalizeTableQuestion(payload);
+      if (!validation.valid) {
+        return res.status(400).json({ message: validation.message });
+      }
+      payload = validation.normalizedPayload;
+    } else if (Array.isArray(payload.options)) {
+      payload.options = payload.options.map(normalizeMcqOption);
+    }
+    const mcq = await Mcq.create(payload);
+    res.status(201).json(mcq);
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const bulkCreateSubjectMcqs = async (req, res, next) => {
+  try {
+    const requestedType = req.body.type || 'guess_until_correct';
+    const providedMcqs = Array.isArray(req.body.mcqs) ? req.body.mcqs : null;
+    let mcqs, errors, partialBlockIndices, source, usage;
+    if (providedMcqs) {
+      mcqs = providedMcqs;
+      errors = req.body.errors || [];
+      partialBlockIndices = req.body.partialBlockIndices || [];
+      source = req.body.source || 'client';
+      usage = req.body.usage || null;
+    } else {
+      const rawText = req.body.text || req.body.raw || '';
+      if (!rawText.trim()) {
+        return res.status(400).json({ message: 'mcqs array or text is required' });
+      }
+      try {
+        ({ mcqs, errors, partialBlockIndices, source, usage } = await parseBulkMcqs(rawText, requestedType));
+      } catch (err) {
+        if (err.isGeminiExhausted) {
+          return res.status(429).json({ message: err.message, resetAt: err.resetAt });
+        }
+        if (err.isGeminiMissing) {
+          return res.status(400).json({ message: err.message });
+        }
+        throw err;
+      }
+    }
+
+    if (!Array.isArray(mcqs) || mcqs.length === 0) {
+      return res.status(400).json({ message: 'No MCQs provided for import' });
+    }
+
+    const docsToInsert = mcqs.map((m) => {
+      let resolvedType = requestedType;
+      if (m.imageUrl) {
+        resolvedType = 'image';
+      } else if (m.format === 'table' || m.questionType === 'TABLE_BASED' || isTableBasedQuestion(m)) {
+        resolvedType = 'table_based';
+      } else if (req.body.type) {
+        resolvedType = req.body.type;
+      } else if (m.type && ['guess_until_correct', 'text', 'image', 'table_based'].includes(m.type)) {
+        resolvedType = m.type;
+      }
+
+      return {
+        subject: req.params.subjectId,
+        topic: null,
+        mcqSet: (m.mcqSet || req.body.mcqSet || '').trim(),
+        question: m.question,
+        options: Array.isArray(m.options) ? m.options.map(normalizeMcqOption) : [],
+        correctIndex: m.correctIndex ?? 0,
+        explanation: m.explanation || '',
+        type: resolvedType,
+        imageUrl: m.imageUrl || undefined,
+        explanationImageUrl: m.explanationImageUrl || undefined,
+        format: m.format || undefined,
+        tableData: m.tableData || undefined,
+        table: m.table || undefined,
+        caseVignette: m.caseVignette || undefined,
+        questionSetId: m.questionSetId || undefined,
+        itemNumber: m.itemNumber ?? undefined,
+        totalItems: m.totalItems ?? undefined,
+      };
+    });
+    const created = docsToInsert.length > 0 ? await Mcq.insertMany(docsToInsert) : [];
+    res.status(201).json({ created: created.length, errors, partialBlockIndices: partialBlockIndices || [], mcqs: created, source: source || null, usage: usage || null });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const updateSubjectMcqSet = async (req, res, next) => {
+  try {
+    const { subjectId } = req.params;
+    const { oldSetName, newSetName } = req.body;
+    if (!oldSetName || newSetName === undefined) {
+      return res.status(400).json({ message: 'oldSetName and newSetName required' });
+    }
+    const result = await Mcq.updateMany(
+      { subject: subjectId, mcqSet: oldSetName, deleted: { $ne: true } },
+      { $set: { mcqSet: newSetName.trim() } }
+    );
+    res.json({ updated: result.modifiedCount });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const deleteSubjectMcqSet = async (req, res, next) => {
+  try {
+    const { subjectId } = req.params;
+    const { setName } = req.query;
+    if (!setName) return res.status(400).json({ message: 'setName query param required' });
+
+    const result = await Mcq.updateMany(
+      { subject: subjectId, mcqSet: setName, deleted: { $ne: true } },
       { $set: { deleted: true, deletedAt: new Date() } }
     );
     res.json({ deleted: result.modifiedCount });
@@ -831,15 +1060,101 @@ export const deleteModuleResource = async (req, res, next) => {
 // OSPEs
 export const listOspes = async (req, res, next) => {
   try {
-    const ospes = await Ospe.find({ module: req.params.moduleId }).sort({ createdAt: 1 }).lean();
+    const filter = { module: req.params.moduleId };
+    if (req.query.topicId) {
+      filter.topic = req.query.topicId;
+    } else if (req.query.subjectId) {
+      filter.subject = req.query.subjectId;
+    } else if (req.query.all !== 'true') {
+      filter.subject = { $in: [null, undefined] };
+      filter.topic = { $in: [null, undefined] };
+    }
+    const ospes = await Ospe.find(filter).sort({ createdAt: 1 }).lean();
     res.json(ospes);
+  } catch (err) {
+    next(err);
+  }
+};
+export const listSubjectOspes = async (req, res, next) => {
+  try {
+    const filter = { subject: req.params.subjectId };
+    if (req.query.topicId) {
+      filter.topic = req.query.topicId;
+    } else if (req.query.all !== 'true') {
+      filter.topic = { $in: [null, undefined] };
+    }
+    const ospes = await Ospe.find(filter).sort({ createdAt: 1 }).lean();
+    res.json(ospes);
+  } catch (err) {
+    next(err);
+  }
+};
+export const createSubjectOspe = async (req, res, next) => {
+  try {
+    const subject = await Subject.findById(req.params.subjectId).populate('module');
+    if (!subject) return res.status(404).json({ message: 'Subject not found' });
+
+    const moduleId = subject.module?._id || subject.module;
+
+    const ospe = await Ospe.create({
+      ...req.body,
+      subject: subject._id,
+      module: moduleId,
+      topic: null,
+    });
+    res.status(201).json(ospe);
+  } catch (err) {
+    next(err);
+  }
+};
+export const listTopicOspes = async (req, res, next) => {
+  try {
+    const ospes = await Ospe.find({ topic: req.params.topicId }).sort({ createdAt: 1 }).lean();
+    res.json(ospes);
+  } catch (err) {
+    next(err);
+  }
+};
+export const createTopicOspe = async (req, res, next) => {
+  try {
+    const topic = await Topic.findById(req.params.topicId).populate({
+      path: 'subject',
+      populate: { path: 'module' },
+    });
+    if (!topic) return res.status(404).json({ message: 'Topic not found' });
+
+    const subjectId = topic.subject?._id || topic.subject;
+    const moduleId = topic.subject?.module?._id || topic.subject?.module;
+
+    const ospe = await Ospe.create({
+      ...req.body,
+      topic: topic._id,
+      subject: subjectId,
+      module: moduleId,
+    });
+    res.status(201).json(ospe);
   } catch (err) {
     next(err);
   }
 };
 export const createOspe = async (req, res, next) => {
   try {
-    const ospe = await Ospe.create({ ...req.body, module: req.params.moduleId });
+    const payload = { ...req.body, module: req.params.moduleId };
+    if (payload.topic && mongoose.Types.ObjectId.isValid(payload.topic)) {
+      const topic = await Topic.findById(payload.topic).populate('subject');
+      if (topic) {
+        payload.subject = topic.subject?._id || topic.subject;
+        if (!payload.module && topic.subject?.module) {
+          payload.module = topic.subject.module._id || topic.subject.module;
+        }
+      }
+    } else if (payload.subject && mongoose.Types.ObjectId.isValid(payload.subject)) {
+      const sub = await Subject.findById(payload.subject);
+      if (sub && !payload.module && sub.module) {
+        payload.module = sub.module;
+      }
+    }
+    const ospe = await Ospe.create(payload);
     res.status(201).json(ospe);
   } catch (err) {
     next(err);
@@ -847,7 +1162,20 @@ export const createOspe = async (req, res, next) => {
 };
 export const updateOspe = async (req, res, next) => {
   try {
-    const ospe = await Ospe.findByIdAndUpdate(req.params.id, req.body, { new: true });
+    const payload = { ...req.body };
+    if (payload.topic && mongoose.Types.ObjectId.isValid(payload.topic)) {
+      const topic = await Topic.findById(payload.topic).populate('subject');
+      if (topic) {
+        payload.subject = topic.subject?._id || topic.subject;
+        payload.module = topic.subject?.module?._id || topic.subject?.module || payload.module;
+      }
+    } else if (payload.subject && mongoose.Types.ObjectId.isValid(payload.subject)) {
+      const sub = await Subject.findById(payload.subject);
+      if (sub && (!payload.module || !mongoose.Types.ObjectId.isValid(payload.module))) {
+        payload.module = sub.module;
+      }
+    }
+    const ospe = await Ospe.findByIdAndUpdate(req.params.id, payload, { new: true });
     if (!ospe) return res.status(404).json({ message: 'OSPE not found' });
     res.json(ospe);
   } catch (err) {
@@ -1085,6 +1413,7 @@ export const createProffJsmuPaperMcq = async (req, res, next) => {
     if (!year || !paper) return res.status(404).json({ message: 'Year or paper not found' });
     if (paper.type !== 'mcq') return res.status(400).json({ message: 'Paper is not an MCQ paper' });
     let payload = {
+      type: 'guess_until_correct',
       ...req.body,
       university: 'jsmu',
       proffYear: req.params.yearId,
@@ -1153,9 +1482,10 @@ export const parseProffJsmuPaperMcqs = async (req, res, next) => {
     if (!year || !paper) return res.status(404).json({ message: 'Year or paper not found' });
     if (paper.type !== 'mcq') return res.status(400).json({ message: 'Paper is not an MCQ paper' });
     const rawText = req.body.text || req.body.raw || '';
+    const requestedType = req.body.type || 'guess_until_correct';
     let mcqs, errors, partialBlockIndices, source, usage;
     try {
-      ({ mcqs, errors, partialBlockIndices, source, usage } = await parseBulkMcqs(rawText));
+      ({ mcqs, errors, partialBlockIndices, source, usage } = await parseBulkMcqs(rawText, requestedType));
     } catch (err) {
       if (err.isGeminiExhausted) {
         return res.status(429).json({ message: err.message, resetAt: err.resetAt });
@@ -1175,18 +1505,19 @@ export const bulkCreateProffJsmuPaperMcqs = async (req, res, next) => {
     const { year, paper } = await getJsmuYearAndPaper(req.params.yearId, req.params.paperId);
     if (!year || !paper) return res.status(404).json({ message: 'Year or paper not found' });
     if (paper.type !== 'mcq') return res.status(400).json({ message: 'Paper is not an MCQ paper' });
+    const requestedType = req.body.type || 'guess_until_correct';
     const providedMcqs = Array.isArray(req.body.mcqs) ? req.body.mcqs : null;
     let mcqs, errors, partialBlockIndices, source, usage;
     if (providedMcqs) {
       mcqs = providedMcqs;
-      errors = [];
-      partialBlockIndices = [];
-      source = 'client';
-      usage = null;
+      errors = req.body.errors || [];
+      partialBlockIndices = req.body.partialBlockIndices || [];
+      source = req.body.source || 'client';
+      usage = req.body.usage || null;
     } else {
       const rawText = req.body.text || req.body.raw || '';
       try {
-        ({ mcqs, errors, partialBlockIndices, source, usage } = await parseBulkMcqs(rawText));
+        ({ mcqs, errors, partialBlockIndices, source, usage } = await parseBulkMcqs(rawText, requestedType));
       } catch (err) {
         if (err.isGeminiExhausted) {
           return res.status(429).json({ message: err.message, resetAt: err.resetAt });
@@ -1198,24 +1529,38 @@ export const bulkCreateProffJsmuPaperMcqs = async (req, res, next) => {
       }
     }
 
-    const docsToInsert = mcqs.map((m) => ({
-      university: 'jsmu',
-      proffYear: req.params.yearId,
-      proffPaper: req.params.paperId,
-      question: m.question,
-      options: m.options?.length ? m.options : ['Option 1', 'Option 2'],
-      correctIndex: m.correctIndex ?? 0,
-      explanation: m.explanation || '',
-      type: m.imageUrl ? 'image' : (req.body.type || 'text'),
-      imageUrl: m.imageUrl || undefined,
-      explanationImageUrl: m.explanationImageUrl || undefined,
-      format: m.format || undefined,
-      tableData: m.tableData || undefined,
-      caseVignette: m.caseVignette || undefined,
-      questionSetId: m.questionSetId || undefined,
-      itemNumber: m.itemNumber ?? undefined,
-      totalItems: m.totalItems ?? undefined,
-    }));
+    const docsToInsert = mcqs.map((m) => {
+      let resolvedType = requestedType;
+      if (m.imageUrl) {
+        resolvedType = 'image';
+      } else if (m.format === 'table' || m.questionType === 'TABLE_BASED' || isTableBasedQuestion(m)) {
+        resolvedType = 'table_based';
+      } else if (req.body.type) {
+        resolvedType = req.body.type;
+      } else if (m.type && ['guess_until_correct', 'text', 'image', 'table_based'].includes(m.type)) {
+        resolvedType = m.type;
+      }
+
+      return {
+        university: 'jsmu',
+        proffYear: req.params.yearId,
+        proffPaper: req.params.paperId,
+        question: m.question,
+        options: Array.isArray(m.options) ? m.options.map(normalizeMcqOption) : (m.options?.length ? m.options : ['Option 1', 'Option 2']),
+        correctIndex: m.correctIndex ?? 0,
+        explanation: m.explanation || '',
+        type: resolvedType,
+        imageUrl: m.imageUrl || undefined,
+        explanationImageUrl: m.explanationImageUrl || undefined,
+        format: m.format || undefined,
+        tableData: m.tableData || undefined,
+        table: m.table || undefined,
+        caseVignette: m.caseVignette || undefined,
+        questionSetId: m.questionSetId || undefined,
+        itemNumber: m.itemNumber ?? undefined,
+        totalItems: m.totalItems ?? undefined,
+      };
+    });
     const created = docsToInsert.length > 0 ? await ProffMcq.insertMany(docsToInsert) : [];
     res.status(201).json({ created: created.length, errors, partialBlockIndices: partialBlockIndices || [], mcqs: created, source: source || null, usage: usage || null });
   } catch (err) {
@@ -1294,6 +1639,7 @@ export const createProffOtherSubjectMcq = async (req, res, next) => {
     const { year, subject } = await getOtherYearAndSubject(req.params.yearId, req.params.subjectId);
     if (!year || !subject) return res.status(404).json({ message: 'Year or subject not found' });
     let payload = {
+      type: 'guess_until_correct',
       ...req.body,
       university: 'other',
       proffYear: req.params.yearId,
@@ -1361,9 +1707,10 @@ export const parseProffOtherSubjectMcqs = async (req, res, next) => {
     const { year, subject } = await getOtherYearAndSubject(req.params.yearId, req.params.subjectId);
     if (!year || !subject) return res.status(404).json({ message: 'Year or subject not found' });
     const rawText = req.body.text || req.body.raw || '';
+    const requestedType = req.body.type || 'guess_until_correct';
     let mcqs, errors, partialBlockIndices, source, usage;
     try {
-      ({ mcqs, errors, partialBlockIndices, source, usage } = await parseBulkMcqs(rawText));
+      ({ mcqs, errors, partialBlockIndices, source, usage } = await parseBulkMcqs(rawText, requestedType));
     } catch (err) {
       if (err.isGeminiExhausted) {
         return res.status(429).json({ message: err.message, resetAt: err.resetAt });
@@ -1382,18 +1729,19 @@ export const bulkCreateProffOtherSubjectMcqs = async (req, res, next) => {
   try {
     const { year, subject } = await getOtherYearAndSubject(req.params.yearId, req.params.subjectId);
     if (!year || !subject) return res.status(404).json({ message: 'Year or subject not found' });
+    const requestedType = req.body.type || 'guess_until_correct';
     const providedMcqs = Array.isArray(req.body.mcqs) ? req.body.mcqs : null;
     let mcqs, errors, partialBlockIndices, source, usage;
     if (providedMcqs) {
       mcqs = providedMcqs;
-      errors = [];
-      partialBlockIndices = [];
-      source = 'client';
-      usage = null;
+      errors = req.body.errors || [];
+      partialBlockIndices = req.body.partialBlockIndices || [];
+      source = req.body.source || 'client';
+      usage = req.body.usage || null;
     } else {
       const rawText = req.body.text || req.body.raw || '';
       try {
-        ({ mcqs, errors, partialBlockIndices, source, usage } = await parseBulkMcqs(rawText));
+        ({ mcqs, errors, partialBlockIndices, source, usage } = await parseBulkMcqs(rawText, requestedType));
       } catch (err) {
         if (err.isGeminiExhausted) {
           return res.status(429).json({ message: err.message, resetAt: err.resetAt });
@@ -1405,24 +1753,38 @@ export const bulkCreateProffOtherSubjectMcqs = async (req, res, next) => {
       }
     }
 
-    const docsToInsert = mcqs.map((m) => ({
-      university: 'other',
-      proffYear: req.params.yearId,
-      proffSubject: req.params.subjectId,
-      question: m.question,
-      options: m.options?.length ? m.options : ['Option 1', 'Option 2'],
-      correctIndex: m.correctIndex ?? 0,
-      explanation: m.explanation || '',
-      type: m.imageUrl ? 'image' : (req.body.type || 'text'),
-      imageUrl: m.imageUrl || undefined,
-      explanationImageUrl: m.explanationImageUrl || undefined,
-      format: m.format || undefined,
-      tableData: m.tableData || undefined,
-      caseVignette: m.caseVignette || undefined,
-      questionSetId: m.questionSetId || undefined,
-      itemNumber: m.itemNumber ?? undefined,
-      totalItems: m.totalItems ?? undefined,
-    }));
+    const docsToInsert = mcqs.map((m) => {
+      let resolvedType = requestedType;
+      if (m.imageUrl) {
+        resolvedType = 'image';
+      } else if (m.format === 'table' || m.questionType === 'TABLE_BASED' || isTableBasedQuestion(m)) {
+        resolvedType = 'table_based';
+      } else if (req.body.type) {
+        resolvedType = req.body.type;
+      } else if (m.type && ['guess_until_correct', 'text', 'image', 'table_based'].includes(m.type)) {
+        resolvedType = m.type;
+      }
+
+      return {
+        university: 'other',
+        proffYear: req.params.yearId,
+        proffSubject: req.params.subjectId,
+        question: m.question,
+        options: Array.isArray(m.options) ? m.options.map(normalizeMcqOption) : (m.options?.length ? m.options : ['Option 1', 'Option 2']),
+        correctIndex: m.correctIndex ?? 0,
+        explanation: m.explanation || '',
+        type: resolvedType,
+        imageUrl: m.imageUrl || undefined,
+        explanationImageUrl: m.explanationImageUrl || undefined,
+        format: m.format || undefined,
+        tableData: m.tableData || undefined,
+        table: m.table || undefined,
+        caseVignette: m.caseVignette || undefined,
+        questionSetId: m.questionSetId || undefined,
+        itemNumber: m.itemNumber ?? undefined,
+        totalItems: m.totalItems ?? undefined,
+      };
+    });
     const created = docsToInsert.length > 0 ? await ProffMcq.insertMany(docsToInsert) : [];
     res.status(201).json({ created: created.length, errors, partialBlockIndices: partialBlockIndices || [], mcqs: created, source: source || null, usage: usage || null });
   } catch (err) {

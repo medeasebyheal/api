@@ -11,7 +11,7 @@ const proffMcqSchema = new mongoose.Schema(
     options: [{ type: mongoose.Schema.Types.Mixed, required: true }],
     correctIndex: { type: Number, required: true },
     explanation: { type: String, default: '' },
-    type: { type: String, enum: ['text', 'image', 'guess_until_correct', 'table_based'], default: 'text' },
+    type: { type: String, enum: ['text', 'image', 'guess_until_correct', 'table_based'], default: 'guess_until_correct' },
     imageUrl: { type: String, trim: true },
     imageDescription: { type: String, trim: true },
     explanationImageUrl: { type: String, trim: true },

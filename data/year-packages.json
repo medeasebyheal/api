@@ -23,6 +23,14 @@
         { "part": 1, "partName": "Part 1", "modules": ["Foundation Module", "Blood Module", "Locomotor Module"] },
         { "part": 2, "partName": "Part 2", "modules": ["Cardiovascular Module", "Respiratory Module", "Gastrointestinal Module"] }
       ]
+    },
+    {
+      "year": 4,
+      "yearName": "MS 4",
+      "halfPackages": [
+        { "part": 1, "partName": "Part 1", "modules": ["NERVOUS SYSTEM II & PSYCHIATRY"] },
+        { "part": 2, "partName": "Part 2", "modules": [] }
+      ]
     }
   ],
   "masterProff": {

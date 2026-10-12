@@ -2,52 +2,102 @@
 import mongoose from 'mongoose';
 
 /**
- * Cached connection promise so that hot-reloads and Vercel re-invocations
- * reuse the same connection instead of opening a new pool every time.
+ * Cached connection promise so that hot-reloads and serverless invocations
+ * reuse the active connection while an isolate is running.
  */
 let cached = global.__mongooseConnection;
 if (!cached) {
   cached = global.__mongooseConnection = { conn: null, promise: null };
 }
 
+// Global safety plugin: prevent queries from hanging indefinitely on stalled connections
+mongoose.plugin((schema) => {
+  schema.pre(['find', 'findOne', 'findOneAndUpdate', 'countDocuments', 'aggregate'], function () {
+    if (this && this.options && !this.options.maxTimeMS) {
+      this.maxTimeMS(8000);
+    }
+  });
+});
+
 export const connectDB = async () => {
-  // Already connected — nothing to do
-  if (cached.conn && mongoose.connection.readyState === 1) {
-    return cached.conn;
+  // If connection is already open and ready, reuse it
+  if (mongoose.connection.readyState === 1) {
+    return mongoose.connection;
   }
 
-  if (!cached.promise) {
-    const isServerless = process.env.NODE_ENV === 'production';
+  // If in the middle of connecting, await the active promise
+  if (mongoose.connection.readyState === 2 && cached.promise) {
+    return cached.promise;
+  }
 
-    const opts = {
-      // M0 Atlas allows 500 total connections.
-      // Keep pool tiny so multiple serverless instances don't exhaust the limit.
-      maxPoolSize: isServerless ? 2 : 5,
-      minPoolSize: 0,
-      // Keep connection warm across serverless invocations
-      maxIdleTimeMS: 120_000,
-      // Don't wait forever for a server or socket
-      serverSelectionTimeoutMS: 5_000,
-      socketTimeoutMS: 45_000,
-      // Buffer commands until connected (Mongoose default) but cap the wait
-      bufferCommands: true,
-    };
+  // If in a closing/disconnecting state, wait for it to clean up first
+  if (mongoose.connection.readyState === 3) {
+    await mongoose.disconnect().catch(() => {});
+  }
 
-    console.log('Connecting to MongoDB...');
-    cached.promise = mongoose
-      .connect(process.env.MONGODB_URI, opts)
-      .then((m) => {
-        console.log(`MongoDB connected: ${m.connection.host} (pool: ${opts.maxPoolSize})`);
-        return m;
-      })
-      .catch((err) => {
-        // Reset so the next invocation retries
+  cached.conn = null;
+
+  const isServerless = process.env.NODE_ENV === 'production' || process.env.CLOUDFLARE_WORKER === '1';
+
+  const opts = {
+    maxPoolSize: isServerless ? 2 : 10,
+    minPoolSize: 0,
+    serverMonitoringMode: isServerless ? 'poll' : 'auto',
+    serverSelectionTimeoutMS: 5_000,
+    connectTimeoutMS: 8_000,
+    socketTimeoutMS: 10_000,
+    bufferCommands: false,
+  };
+
+  console.log('Connecting to MongoDB...');
+  cached.promise = mongoose
+    .connect(process.env.MONGODB_URI, opts)
+    .then((m) => {
+      console.log(`MongoDB connected: ${m.connection.host}`);
+
+      m.connection.on('disconnected', () => {
+        console.warn('MongoDB disconnected. Clearing cached connection.');
+        cached.conn = null;
         cached.promise = null;
-        console.error('MongoDB connection error:', err.message);
-        throw err;
       });
-  }
+
+      m.connection.on('close', () => {
+        cached.conn = null;
+        cached.promise = null;
+      });
+
+      m.connection.on('error', (err) => {
+        console.error('MongoDB connection error event:', err.message);
+        cached.conn = null;
+        cached.promise = null;
+      });
+
+      return m;
+    })
+    .catch((err) => {
+      cached.conn = null;
+      cached.promise = null;
+      console.error('MongoDB connection error:', err.message);
+      throw err;
+    });
 
   cached.conn = await cached.promise;
   return cached.conn;
 };
+
+export const disconnectDB = async () => {
+  try {
+    cached.conn = null;
+    cached.promise = null;
+    if (mongoose.connection.readyState !== 0) {
+      await mongoose.disconnect();
+      console.log('MongoDB cleanly disconnected for idle isolate.');
+    }
+  } catch (err) {
+    console.warn('[DB Disconnect Warning]', err.message);
+  } finally {
+    cached.conn = null;
+    cached.promise = null;
+  }
+};
+

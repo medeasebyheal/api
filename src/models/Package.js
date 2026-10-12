@@ -32,6 +32,7 @@ const packageSchema = new mongoose.Schema(
     proffPapers: [{ type: String }],
     price: { type: Number, default: 0 },
     description: { type: String, default: '' },
+    isActive: { type: Boolean, default: true },
   },
   { timestamps: true }
 );

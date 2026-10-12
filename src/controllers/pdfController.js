@@ -286,8 +286,12 @@ export const getViewUrl = async (req, res, next) => {
       } else if (isModuleResource && resource.module) {
         const directAccess = await canAccessModule(req.user._id, resource.module);
         accessGranted = directAccess.allowed;
-      } else {
-        accessGranted = true; // Subject resource view check
+      } else if (isSubjectResource && resource.subject) {
+        const sub = await Subject.findById(resource.subject).select('module').lean();
+        if (sub?.module) {
+          const directAccess = await canAccessModule(req.user._id, sub.module);
+          accessGranted = directAccess.allowed;
+        }
       }
 
       if (!accessGranted) {
@@ -303,9 +307,17 @@ export const getViewUrl = async (req, res, next) => {
       const primaryUrl = getPrimaryPdfUrl(key);
       const fallbackUrl = getFallbackPdfUrl(key);
 
+      let presignedUrl = null;
+      try {
+        presignedUrl = await generatePresignedViewUrl({ key, expiresIn: 3600 });
+      } catch (presignErr) {
+        // Gracefully ignore if R2 credentials are not configured in local environment
+      }
+
       return res.json({
         success: true,
         viewUrl: primaryUrl,
+        presignedUrl,
         primaryUrl,
         fallbackUrl,
         title: resource.title,

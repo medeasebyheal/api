@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import { UserPackage } from '../models/UserPackage.js';
 import { User } from '../models/User.js';
 import { Topic } from '../models/Topic.js';
@@ -34,10 +35,15 @@ export async function isReviewerUser(userOrId) {
 export async function getFirstTopicsForModule(moduleId) {
   if (!moduleId) return [];
 
+  const modObjId =
+    typeof moduleId === 'string' && mongoose.Types.ObjectId.isValid(moduleId)
+      ? new mongoose.Types.ObjectId(moduleId)
+      : (moduleId?._id || moduleId);
+
   // Use aggregation to get first topic per subject in a SINGLE query
   // instead of N+1 (one Subject.find + one Topic.findOne per subject).
   const results = await Subject.aggregate([
-    { $match: { module: moduleId } },
+    { $match: { module: modObjId } },
     {
       $lookup: {
         from: 'topics',
@@ -82,6 +88,29 @@ async function canAccessModuleByPlan(userId, moduleId) {
   return plan.moduleIds.some((m) => (m._id || m).toString() === moduleId.toString());
 }
 
+export async function getModuleYearNumber(moduleDoc) {
+  if (!moduleDoc) return null;
+  const yearObj = moduleDoc.year;
+  if (!yearObj) return null;
+  if (typeof yearObj === 'object') {
+    if (typeof yearObj.order === 'number') return yearObj.order;
+    if (yearObj.name) {
+      const match = yearObj.name.match(/\d+/);
+      if (match) return parseInt(match[0], 10);
+      const lower = yearObj.name.toLowerCase();
+      if (lower.includes('first') || lower.includes('1st')) return 1;
+      if (lower.includes('second') || lower.includes('2nd')) return 2;
+      if (lower.includes('third') || lower.includes('3rd')) return 3;
+      if (lower.includes('fourth') || lower.includes('4th')) return 4;
+      if (lower.includes('fifth') || lower.includes('final') || lower.includes('5th')) return 5;
+    }
+  } else if (mongoose.Types.ObjectId.isValid(yearObj)) {
+    const yDoc = await Year.findById(yearObj).lean().catch(() => null);
+    if (yDoc) return getModuleYearNumber({ year: yDoc });
+  }
+  return null;
+}
+
 export async function canAccessTopic(userId, topicId, topicDoc = null) {
   if (isDev) return { allowed: true };
   if (await isReviewerUser(userId)) return { allowed: true };
@@ -89,24 +118,7 @@ export async function canAccessTopic(userId, topicId, topicDoc = null) {
   if (!topic) return { allowed: false, reason: 'Topic not found' };
   const moduleId = topic.subject?.module?._id || topic.subject?.module;
   if (!moduleId) return { allowed: false, reason: 'Topic has no module' };
-  const byPlan = await canAccessModuleByPlan(userId, moduleId);
-  if (byPlan) return { allowed: true };
-  const userPackages = await UserPackage.find({ user: userId, status: 'active' }).populate('package').lean();
-  for (const up of userPackages) {
-    const pkg = up.package;
-    // Skip trial packages when deciding full-module access; free-trial packages only grant access
-    // to selected first-topics via canAccessTopicWithFreeTrial.
-    const name = (pkg?.name || '').toString();
-    const planKey = pkg?.planKey || '';
-    const ptype = (pkg?.type || '').toString();
-    const isTrialPkg = /free[-\s]?trial/i.test(name) || /free/i.test(ptype) || String(planKey) === 'free-trial';
-    if (isTrialPkg) continue;
-
-    if (pkg?.moduleIds && pkg.moduleIds.some((m) => (m._id || m).toString() === moduleId?.toString())) {
-      return { allowed: true };
-    }
-  }
-  return { allowed: false, reason: 'No active package for this content' };
+  return canAccessModule(userId, moduleId, topic.subject?.module);
 }
 
 export async function canAccessTopicWithFreeTrial(user, topicId) {
@@ -174,25 +186,92 @@ export async function canAccessTopicWithFreeTrial(user, topicId) {
   return { allowed: true, freeTrial: true };
 }
 
-export async function canAccessModule(userId, moduleId) {
+export async function canAccessModule(userId, moduleId, moduleDocParam = null) {
   if (isDev) return { allowed: true };
   if (await isReviewerUser(userId)) return { allowed: true };
-  const byPlan = await canAccessModuleByPlan(userId, moduleId);
+
+  const modIdStr = (moduleId?._id || moduleId)?.toString();
+  if (!modIdStr) return { allowed: false, reason: 'Module not found' };
+
+  let mod = moduleDocParam;
+  if (!mod || !mod.year || typeof mod.year !== 'object') {
+    mod = await Module.findById(modIdStr).populate('year').lean().catch(() => null);
+  }
+  if (!mod) return { allowed: false, reason: 'Module not found' };
+
+  const isProffBuster = Boolean(
+    mod.isProffBuster ||
+    /proff/i.test(mod.name || '')
+  );
+  const moduleYearNum = await getModuleYearNumber(mod);
+
+  // Check plan access
+  const byPlan = await canAccessModuleByPlan(userId, modIdStr);
   if (byPlan) return { allowed: true };
-  const userPackages = await UserPackage.find({ user: userId, status: 'active' }).populate('package').lean();
+
+  const now = new Date();
+  const userPackages = await UserPackage.find({
+    user: userId,
+    status: 'active',
+    $or: [{ expiresAt: { $gt: now } }, { expiresAt: { $exists: false } }, { expiresAt: null }],
+  })
+    .populate('package')
+    .lean()
+    .catch(() => []);
+
   for (const up of userPackages) {
     const pkg = up.package;
-    // Skip trial packages when deciding full-module access (e.g. for OSPE)
-    const name = (pkg?.name || '').toString();
-    const planKey = pkg?.planKey || '';
-    const isTrialPkg = /free[-\s]?trial/i.test(name) || String(planKey) === 'free-trial';
+    if (!pkg) continue;
+
+    const name = (pkg.name || '').toString();
+    const planKey = pkg.planKey || '';
+    const ptype = (pkg.type || '').toString();
+    const isTrialPkg = /free[-\s]?trial/i.test(name) || /free/i.test(ptype) || String(planKey) === 'free-trial';
     if (isTrialPkg) continue;
 
-    if (pkg?.moduleIds?.some((m) => (m._id || m).toString() === moduleId.toString())) {
-      return { allowed: true };
+    const isMasterProffPkg =
+      ptype === 'master_proff' ||
+      ptype === 'master_proff-free' ||
+      planKey === 'master-proff' ||
+      /proff/i.test(name);
+    const isFullYearPkg =
+      ptype === 'year_full' ||
+      ptype === 'dow_kmu_full_year' ||
+      ptype === 'year_full-free' ||
+      ptype === 'dow_kmu_full_year-free';
+
+    const hasModuleInPkg = Array.isArray(pkg.moduleIds) && pkg.moduleIds.some((m) => (m?._id || m)?.toString() === modIdStr);
+
+    // If this module is explicitly assigned to the student's active package, allow access
+    if (hasModuleInPkg) return { allowed: true };
+
+    const effectiveIsProffBuster = isProffBuster || (isMasterProffPkg && hasModuleInPkg);
+
+    if (effectiveIsProffBuster) {
+      // 1. Proff Buster package for this year or containing this module
+      if (isMasterProffPkg) {
+        if (pkg.year != null && moduleYearNum != null && Number(pkg.year) === Number(moduleYearNum)) {
+          return { allowed: true };
+        }
+      }
+      // 2. Full-year package automatically includes Proff Buster for that academic year
+      if (isFullYearPkg) {
+        if (pkg.year != null && moduleYearNum != null && Number(pkg.year) === Number(moduleYearNum)) {
+          return { allowed: true };
+        }
+      }
+      // Regular half-year or single module packages cannot access Proff Buster modules
+    } else {
+      // Regular module: Proff Buster package alone NEVER grants access to unassigned regular modules
+      if (isMasterProffPkg) continue;
+
+      if (isFullYearPkg && pkg.year != null && moduleYearNum != null && Number(pkg.year) === Number(moduleYearNum)) {
+        return { allowed: true };
+      }
     }
   }
-  return { allowed: false };
+
+  return { allowed: false, reason: isProffBuster ? 'Proff Buster package required for this module' : 'No active package for this module' };
 }
 
 export async function canAccessProff(userId) {
@@ -200,13 +279,25 @@ export async function canAccessProff(userId) {
   if (await isReviewerUser(userId)) return { allowed: true };
   const user = await User.findById(userId).populate({ path: 'activePlanId' }).lean();
   const plan = user?.activePlanId;
-  if (plan && plan.proffPapers && plan.proffPapers.length > 0) {
+  if (plan && ((plan.proffPapers && plan.proffPapers.length > 0) || plan.planKey === 'master-proff')) {
     return { allowed: true };
   }
-  const userPackages = await UserPackage.find({ user: userId, status: 'active' }).populate('package').lean();
+  const now = new Date();
+  const userPackages = await UserPackage.find({
+    user: userId,
+    status: 'active',
+    $or: [{ expiresAt: { $gt: now } }, { expiresAt: { $exists: false } }, { expiresAt: null }],
+  }).populate('package').lean();
   for (const up of userPackages) {
     const pkg = up.package;
-    if (pkg?.type === 'master_proff' && pkg?.proffPapers?.length) {
+    if (!pkg) continue;
+    const isMasterProff =
+      pkg.type === 'master_proff' ||
+      pkg.type === 'master_proff-free' ||
+      pkg.planKey === 'master-proff' ||
+      /proff/i.test(pkg.name || '');
+    const isFullYear = pkg.type === 'year_full' || pkg.type === 'dow_kmu_full_year';
+    if (isMasterProff || isFullYear) {
       return { allowed: true };
     }
   }

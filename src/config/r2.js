@@ -70,6 +70,8 @@ export const generatePresignedViewUrl = async ({ key, expiresIn = 1800 }) => {
   const command = new GetObjectCommand({
     Bucket: bucket,
     Key: key,
+    ResponseContentDisposition: 'inline',
+    ResponseContentType: 'application/pdf',
   });
   return await getSignedUrl(s3, command, { expiresIn });
 };

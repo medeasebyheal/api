@@ -22,7 +22,6 @@ import pdfRoutes from './routes/pdfRoutes.js';
 import enrollmentRoutes from './routes/enrollmentRoutes.js';
 import announcementRoutes from './routes/announcementRoutes.js';
 import founderPostRoutes from './routes/founderPostRoutes.js';
-import { ensureReviewerAccount } from './utils/reviewerInit.js';
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -62,10 +61,17 @@ const allowedOrigins = [
   'http://127.0.0.1:5173',
   'http://127.0.0.1:3000',
   'http://192.168.18.6:8081',
+  'https://api.medeasebyheal.com',
+  'https://medease-api.medeasebyheal.workers.dev',
+  'https://medease-ui.medeasebyheal.workers.dev',
+  'https://www.medease-ui.medeasebyheal.workers.dev',
+  'https://www.medeasebyheal.workers.dev',
+  'https://www.api.medeasebyheal.workers.dev'
+
 ].map(normalizeOrigin);
 
 // Check whether an incoming origin is allowed
-const isOriginAllowed = (origin) => {
+export const isOriginAllowed = (origin) => {
   if (!origin) return true; // non-browser clients (curl, mobile apps, server-to-server)
   const norm = normalizeOrigin(origin);
 
@@ -74,6 +80,17 @@ const isOriginAllowed = (origin) => {
 
   // Match Vercel preview and team deployments for MedEase
   if (/^https:\/\/medease(-[a-z0-9-]+)?(\.vercel\.app|-medeasebyheal-8776s-projects\.vercel\.app)$/i.test(norm)) {
+    return true;
+  }
+
+  // Match Cloudflare Pages deployments for MedEase
+  if (/^https:\/\/medease(-[a-z0-9-]+)?\.pages\.dev$/i.test(norm)) {
+    return true;
+  }
+
+  // Match Cloudflare Workers deployments for MedEase
+  if (/^https:\/\/([a-z0-9-]+\.)?medease(-[a-z0-9-]+)?\.(medeasebyheal\.)?workers\.dev$/i.test(norm) ||
+      /^https:\/\/medease(-[a-z0-9-]+)?\.workers\.dev$/i.test(norm)) {
     return true;
   }
 
@@ -137,30 +154,35 @@ app.use((req, res, next) => {
   next();
 });
 
+// 3. Guarantee CORS headers on all outgoing responses for allowed origins
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin && isOriginAllowed(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Vary', 'Origin');
+  }
+  next();
+});
+
 app.set('etag', false);
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ limit: '10mb', extended: true }));
 
-// ── Per-request DB connection (serverless-safe, skipped for OPTIONS) ─────
-// On Vercel every cold start creates a fresh function instance. We connect
-// as middleware for data requests, while fast-failing/skipping preflight OPTIONS.
+// ── Keepalive / health-check endpoint (no DB needed) ─────────────────────
+app.get('/api/ping', (_req, res) => {
+  res.json({ status: 'ok', timestamp: Date.now() });
+});
+
+// ── Per-request DB connection (serverless-safe, skipped for OPTIONS and ping) ─────
 app.use(async (req, _res, next) => {
   if (req.method === 'OPTIONS') return next();
   try {
     await connectDB();
-    ensureReviewerAccount().catch((err) => console.error('[ReviewerAccount]', err.message));
     next();
   } catch (err) {
     next(err);
   }
-});
-
-// ── Keepalive / health-check endpoint ───────────────────────────────────
-// Set up a cron job (e.g. cron-job.org) to hit /api/ping every 5 minutes.
-// This warms both the Vercel function and the MongoDB connection so cold
-// starts don't hit real users.
-app.get('/api/ping', async (_req, res) => {
-  res.json({ status: 'ok', timestamp: Date.now() });
 });
 
 app.use('/api/auth', authRoutes);
@@ -184,15 +206,27 @@ app.use('/api/admin/enrollment', enrollmentRoutes);
 app.use('/api/announcements', announcementRoutes);
 app.use('/api/founders-corner', founderPostRoutes);
 
-app.use((err, req, res, next) => {
-
-  res.status(err.status || 500).json({ message: err.message || 'Server error' });
+app.use((err, req, res, _next) => {
+  const origin = req.headers.origin;
+  if (origin && isOriginAllowed(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Vary', 'Origin');
+  }
+  const status = err.status || err.statusCode || 500;
+  console.error('[API Error]', err.message || err);
+  res.status(status).json({ message: err.message || 'Server error' });
 });
 
-// Only listen when not on Vercel (serverless handles requests via api/index.js)
-if (process.env.VERCEL !== '1') {
-  app.listen(PORT, () => {
-
+// Only listen when not in serverless / worker mode
+if (process.env.VERCEL !== '1' && process.env.CLOUDFLARE_WORKER !== '1' && process.env.SERVERLESS !== '1') {
+  app.listen(PORT, async () => {
+    console.log(`[medease-api] Server running on port ${PORT} -> http://localhost:${PORT}`);
+    try {
+      await connectDB();
+    } catch (err) {
+      console.error('[medease-api] Startup DB connection error:', err.message);
+    }
   });
 }
 

@@ -36,6 +36,8 @@ const ospeLegacyQuestionSchema = new mongoose.Schema({
 const ospeSchema = new mongoose.Schema(
   {
     module: { type: mongoose.Schema.Types.ObjectId, ref: 'Module', required: true },
+    subject: { type: mongoose.Schema.Types.ObjectId, ref: 'Subject', default: null },
+    topic: { type: mongoose.Schema.Types.ObjectId, ref: 'Topic', default: null },
     name: { type: String, required: true, trim: true },
     thumbnailUrl: { type: String, trim: true },
     type: { type: String, enum: ['picture_mcq', 'viva_written'] },
@@ -45,6 +47,9 @@ const ospeSchema = new mongoose.Schema(
   { timestamps: true }
 );
 ospeSchema.index({ module: 1 });
+ospeSchema.index({ topic: 1 });
+ospeSchema.index({ subject: 1 });
+ospeSchema.index({ module: 1, topic: 1 });
 softDelete(ospeSchema);
 
 export const Ospe = mongoose.model('Ospe', ospeSchema);

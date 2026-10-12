@@ -270,7 +270,8 @@ export function parseJSONSafely(raw) {
  * Normalizes an extracted raw MCQ (from either uppercase or lowercase schema)
  * and performs strict validation without discarding partial items.
  */
-export function validateAndNormalizeMcq(rawMcq, index = 0) {
+export function validateAndNormalizeMcq(rawMcq, index = 0, defaultType = 'guess_until_correct') {
+  const fallbackType = defaultType || 'guess_until_correct';
   if (!rawMcq || typeof rawMcq !== 'object') {
     return {
       question: '(Malformed MCQ block)',
@@ -279,7 +280,7 @@ export function validateAndNormalizeMcq(rawMcq, index = 0) {
       explanation: '',
       imageUrl: '',
       explanationImageUrl: '',
-      type: 'text',
+      type: fallbackType,
       needsReview: true,
       reviewReason: 'Malformed MCQ item from parser',
     };
@@ -410,7 +411,13 @@ export function validateAndNormalizeMcq(rawMcq, index = 0) {
     explanation,
     imageUrl: questionImage || undefined,
     explanationImageUrl: explanationImage || undefined,
-    type: questionImage ? 'image' : (rawMcq.type || 'text'),
+    type: questionImage
+      ? 'image'
+      : (format === 'table' || rawMcq.format === 'table' || rawMcq.questionType === 'TABLE_BASED')
+      ? 'table_based'
+      : (rawMcq.type && ['guess_until_correct', 'text', 'image', 'table_based'].includes(rawMcq.type))
+      ? rawMcq.type
+      : fallbackType,
     needsReview,
     reviewReason,
     format,
@@ -459,7 +466,7 @@ async function parseWithOpenAI(chunkText) {
  * The AI model (OpenAI / Gemini) is the single source of truth for MCQ extraction.
  * No manual or rule-based parser is used.
  */
-export async function parseBulkMcqs(text) {
+export async function parseBulkMcqs(text, defaultType = 'guess_until_correct') {
   const refined = refineText(text);
   if (!refined) {
     return { mcqs: [], errors: [], partialBlockIndices: [], reviewCount: 0, totalParsed: 0, source: 'ai', usage: null };
@@ -527,7 +534,7 @@ export async function parseBulkMcqs(text) {
   }
 
   // 4. Validate and normalize every extracted MCQ
-  const mcqs = rawExtracted.map((item, idx) => validateAndNormalizeMcq(item, idx));
+  const mcqs = rawExtracted.map((item, idx) => validateAndNormalizeMcq(item, idx, defaultType));
   const partialBlockIndices = [];
   let reviewCount = 0;
 

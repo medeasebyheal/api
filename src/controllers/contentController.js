@@ -40,17 +40,22 @@ export const listYearsWithModules = async (req, res, next) => {
     const yearIds = years.map((y) => y._id);
 
     const modules = await Module.find({ year: { $in: yearIds } })
-      .select('_id name description imageUrl mobileImageUrl year')
+      .select('_id name description imageUrl mobileImageUrl year isProffBuster')
       .sort({ createdAt: 1 })
       .lean();
 
     const modulesByYear = {};
 
-    modules.forEach((m) => {
+    for (const m of modules) {
+      if (m.isProffBuster) {
+        if (!req.user) continue;
+        const access = await canAccessModule(req.user._id, m._id, m);
+        if (!access.allowed) continue;
+      }
       const y = String(m.year);
       if (!modulesByYear[y]) modulesByYear[y] = [];
       modulesByYear[y].push(m);
-    });
+    }
 
     const result = years.map((y) => ({
       ...y,
@@ -67,10 +72,20 @@ export const listModules = async (req, res, next) => {
   try {
     const modules = await Module.find({ year: req.params.yearId })
       .sort({ createdAt: 1 })
-      .select('_id name description imageUrl mobileImageUrl year')
+      .select('_id name description imageUrl mobileImageUrl year isProffBuster')
       .lean();
 
-    res.json(modules);
+    const filteredModules = [];
+    for (const m of modules) {
+      if (m.isProffBuster) {
+        if (!req.user) continue;
+        const access = await canAccessModule(req.user._id, m._id, m);
+        if (!access.allowed) continue;
+      }
+      filteredModules.push(m);
+    }
+
+    res.json(filteredModules);
   } catch (err) {
     next(err);
   }
@@ -79,10 +94,20 @@ export const listModules = async (req, res, next) => {
 export const getModule = async (req, res, next) => {
   try {
     const mod = await Module.findById(req.params.moduleId)
-      .select('_id name description imageUrl mobileImageUrl year')
+      .select('_id name description imageUrl mobileImageUrl year isProffBuster')
       .lean();
 
     if (!mod) return res.status(404).json({ message: 'Module not found' });
+
+    if (mod.isProffBuster) {
+      if (!req.user) {
+        return res.status(403).json({ message: 'Authentication required for Proff Buster module' });
+      }
+      const access = await canAccessModule(req.user._id, mod._id, mod);
+      if (!access.allowed) {
+        return res.status(403).json({ message: 'Access denied: Proff Buster package required' });
+      }
+    }
 
     res.json(mod);
   } catch (err) {
@@ -92,6 +117,17 @@ export const getModule = async (req, res, next) => {
 
 export const listSubjects = async (req, res, next) => {
   try {
+    const mod = await Module.findById(req.params.moduleId).select('isProffBuster year').lean();
+    if (mod?.isProffBuster) {
+      if (!req.user) {
+        return res.status(403).json({ message: 'Authentication required for Proff Buster module' });
+      }
+      const access = await canAccessModule(req.user._id, req.params.moduleId, mod);
+      if (!access.allowed) {
+        return res.status(403).json({ message: 'Access denied: Proff Buster package required' });
+      }
+    }
+
     const subjects = await Subject.find({ module: req.params.moduleId })
       .sort({ createdAt: 1 })
       .select('_id name imageUrl mobileImageUrl module')
@@ -137,17 +173,27 @@ export const listTopics = async (req, res, next) => {
 
     const { Mcq } = await import('../models/Mcq.js');
     const topicIds = topics.map((t) => t._id);
-    const mcqCounts = topicIds.length
-      ? await Mcq.aggregate([
+    let countMap = {};
+    let ospeCountMap = {};
+    if (topicIds.length) {
+      const [mcqCounts, ospeCounts] = await Promise.all([
+        Mcq.aggregate([
           { $match: { topic: { $in: topicIds }, deleted: { $ne: true } } },
           { $group: { _id: '$topic', count: { $sum: 1 } } },
-        ])
-      : [];
-    const countMap = Object.fromEntries(mcqCounts.map((c) => [String(c._id), c.count]));
+        ]),
+        Ospe.aggregate([
+          { $match: { topic: { $in: topicIds }, deleted: { $ne: true } } },
+          { $group: { _id: '$topic', count: { $sum: 1 } } },
+        ]),
+      ]);
+      countMap = Object.fromEntries(mcqCounts.map((c) => [String(c._id), c.count]));
+      ospeCountMap = Object.fromEntries(ospeCounts.map((c) => [String(c._id), c.count]));
+    }
 
     const topicsWithCounts = topics.map((t) => ({
       ...t,
       mcqCount: countMap[String(t._id)] || 0,
+      ospeCount: ospeCountMap[String(t._id)] || 0,
     }));
 
     res.json({ topics: topicsWithCounts, page, limit, total, totalPages: Math.ceil(total / limit) });
@@ -206,7 +252,16 @@ export const getTopic = async (req, res, next) => {
       }
     }
 
-    const mcqCount = await Mcq.countDocuments({ topic: topic._id });
+    const [mcqCount, ospeCount, topicOspes] = await Promise.all([
+      Mcq.countDocuments({ topic: topic._id, deleted: { $ne: true } }),
+      Ospe.countDocuments({ topic: topic._id, deleted: { $ne: true } }),
+      hasAccess
+        ? Ospe.find({ topic: topic._id, deleted: { $ne: true } })
+            .select('_id name description thumbnailUrl type stations questions createdAt')
+            .sort({ createdAt: 1 })
+            .lean()
+        : Promise.resolve([]),
+    ]);
 
     const response = {
       topic: {
@@ -218,7 +273,9 @@ export const getTopic = async (req, res, next) => {
         content: hasAccess ? topic.content : undefined,
         subject: topic.subject,
         mcqCount,
+        ospeCount,
       },
+      ospes: topicOspes,
       hasAccess,
       usedFreeTrial,
       canUseFreeTrialForThisTopic,
@@ -371,8 +428,30 @@ export const listSubjectOneShotLectures = async (req, res, next) => {
 
 export const listModuleOspesPublic = async (req, res, next) => {
   try {
-    const ospes = await Ospe.find({ module: req.params.moduleId })
-      .select('_id name description')
+    const filter = { module: req.params.moduleId, deleted: { $ne: true } };
+    if (req.query.topicId) {
+      filter.topic = req.query.topicId;
+    } else if (req.query.subjectId) {
+      filter.subject = req.query.subjectId;
+    } else if (req.query.all !== 'true') {
+      filter.topic = { $in: [null, undefined] };
+    }
+
+    const ospes = await Ospe.find(filter)
+      .select('_id name description thumbnailUrl stations questions createdAt')
+      .sort({ createdAt: 1 })
+      .lean();
+
+    res.json(ospes);
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const listTopicOspesPublic = async (req, res, next) => {
+  try {
+    const ospes = await Ospe.find({ topic: req.params.topicId, deleted: { $ne: true } })
+      .select('_id name description thumbnailUrl stations questions createdAt')
       .sort({ createdAt: 1 })
       .lean();
 

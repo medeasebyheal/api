@@ -1,0 +1,42 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "medease-api",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-08-04",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "workers_dev": true,
+  "routes": [
+    {
+      "pattern": "api.medeasebyheal.com",
+      "custom_domain": true
+    }
+  ],
+  "alias": {
+    "mongoose": "./node_modules/mongoose/index.js",
+    "iconv-lite": "./src/shims/iconv-mock.cjs",
+    "express-rate-limit": "./src/shims/rate-limit-shim.js"
+  },
+  "vars": {
+    "CLOUDFLARE_WORKER": "1",
+    "NODE_ENV": "production"
+  },
+  "minify": true,
+  "observability": {
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1,
+      "invocation_logs": true,
+      "persist": true
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 1,
+      "persist": true
+    },
+    "issue_detection": {
+      "enabled": true
+    }
+  }
+}

@@ -11,7 +11,10 @@
 /test
 /docs
 /examples
+/scratch
 .vercel
 .env
 .env*.local
 .env.example
+.env*
+.wrangler

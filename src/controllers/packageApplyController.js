@@ -10,7 +10,7 @@ export const apply = async (req, res, next) => {
   try {
     const { packageId, academicDetails } = req.body;
     const pkg = await Package.findById(packageId);
-    if (!pkg) return res.status(404).json({ message: 'Package not found' });
+    if (!pkg || pkg.isActive === false) return res.status(404).json({ message: 'Package not found or inactive' });
 
     // If package has a year defined, ensure it doesn't violate rules with existing active packages.
     if (pkg.year != null) {
@@ -32,17 +32,20 @@ export const apply = async (req, res, next) => {
           return res.status(400).json({ message: 'You already have this package active.' });
         }
 
-        // If user already has a full-year for this year, block any new purchase for same year
-        if (existingType === 'year_full') {
+        const isFullPkg = existingType === 'year_full' || existingType === 'dow_kmu_full_year';
+        const isMasterProff = pkg.type === 'master_proff' || pkg.type === 'master_proff-free';
+
+        if (isMasterProff && isFullPkg) {
+          return res.status(400).json({ message: 'Your full-year package already includes Proff Buster for this year.' });
+        }
+
+        if (!isMasterProff && existingType !== 'master_proff' && isFullPkg) {
           return res.status(400).json({ message: 'You already have a full-year package for this year.' });
         }
 
-        // If user has a half package and is trying to buy full-year for same year, block upgrade/switch
-        if ((existingType === 'year_half_part1' || existingType === 'year_half_part2') && pkg.type === 'year_full') {
+        if ((existingType === 'year_half_part1' || existingType === 'year_half_part2') && (pkg.type === 'year_full' || pkg.type === 'dow_kmu_full_year')) {
           return res.status(400).json({ message: 'Cannot switch/upgrade to full-year while a half-year package is active.' });
         }
-
-        // Otherwise (existing is a half and new is the other half) => allow
       }
     }
 

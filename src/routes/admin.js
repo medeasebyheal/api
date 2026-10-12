@@ -83,6 +83,17 @@ router.post('/topics/:topicId/mcqs/parse', parseMcqRateLimiter, admin.parseBulkM
 router.post('/topics/:topicId/mcqs/bulk', admin.bulkCreateMcqs);
 router.put('/topics/:topicId/mcq-sets', admin.updateMcqSet);
 router.delete('/topics/:topicId/mcq-sets', admin.deleteMcqSet);
+
+router.get('/subjects/:subjectId/mcqs', admin.listSubjectMcqs);
+router.get('/subjects/:subjectId/mcqs/:mcqId', admin.getSubjectMcq);
+router.post('/subjects/:subjectId/mcqs', admin.createSubjectMcq);
+router.put('/subjects/:subjectId/mcqs/:mcqId', admin.updateMcq);
+router.delete('/subjects/:subjectId/mcqs/:mcqId', admin.deleteMcq);
+router.post('/subjects/:subjectId/mcqs/parse', parseMcqRateLimiter, admin.parseBulkMcqsPreview);
+router.post('/subjects/:subjectId/mcqs/bulk', admin.bulkCreateSubjectMcqs);
+router.put('/subjects/:subjectId/mcq-sets', admin.updateSubjectMcqSet);
+router.delete('/subjects/:subjectId/mcq-sets', admin.deleteSubjectMcqSet);
+
 router.post('/mcqs/remove-fifth-option', admin.removeFifthOptionFromMcqs);
 router.post('/mcqs/clean-options', admin.cleanMcqsOptions);
 router.post('/mcqs/migrate-text-to-guess', admin.migrateTextToGuessUntilCorrect);
@@ -111,6 +122,10 @@ router.delete('/modules/:moduleId/resources/:resourceId', admin.deleteModuleReso
 router.get('/modules/:moduleId/ospes', admin.listOspes);
 router.post('/modules/:moduleId/ospes', admin.createOspe);
 router.post('/modules/:moduleId/ospes/copy', admin.copyModuleOspes);
+router.get('/subjects/:subjectId/ospes', admin.listSubjectOspes);
+router.post('/subjects/:subjectId/ospes', admin.createSubjectOspe);
+router.get('/topics/:topicId/ospes', admin.listTopicOspes);
+router.post('/topics/:topicId/ospes', admin.createTopicOspe);
 router.put('/ospes/:id', admin.updateOspe);
 router.delete('/ospes/:id', admin.deleteOspe);
 

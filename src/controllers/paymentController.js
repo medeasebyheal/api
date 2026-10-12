@@ -24,7 +24,7 @@ export const create = async (req, res, next) => {
     if (!receiptUrl) return res.status(400).json({ message: 'Receipt image is required' });
 
     const pkg = await Package.findById(packageId);
-    if (!pkg) return res.status(404).json({ message: 'Package not found' });
+    if (!pkg || pkg.isActive === false) return res.status(404).json({ message: 'Package not found or inactive' });
 
     if (pkg.year != null) {
       const existingPackages = await UserPackage.find({ user: req.user._id, status: 'active' }).populate('package').lean();
@@ -41,11 +41,18 @@ export const create = async (req, res, next) => {
           return res.status(400).json({ message: 'You already have this package active.' });
         }
 
-        if (existingType === 'year_full') {
+        const isFullPkg = existingType === 'year_full' || existingType === 'dow_kmu_full_year';
+        const isMasterProff = pkg.type === 'master_proff' || pkg.type === 'master_proff-free';
+
+        if (isMasterProff && isFullPkg) {
+          return res.status(400).json({ message: 'Your full-year package already includes Proff Buster for this year.' });
+        }
+
+        if (!isMasterProff && existingType !== 'master_proff' && isFullPkg) {
           return res.status(400).json({ message: 'You already have a full-year package for this year.' });
         }
 
-        if ((existingType === 'year_half_part1' || existingType === 'year_half_part2') && pkg.type === 'year_full') {
+        if ((existingType === 'year_half_part1' || existingType === 'year_half_part2') && (pkg.type === 'year_full' || pkg.type === 'dow_kmu_full_year')) {
           return res.status(400).json({ message: 'Cannot switch/upgrade to full-year while a half-year package is active.' });
         }
       }

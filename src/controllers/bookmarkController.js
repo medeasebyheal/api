@@ -3,17 +3,24 @@ import { Bookmark } from '../models/Bookmark.js';
 export const createBookmark = async (req, res, next) => {
   try {
     const user = req.user._id;
-    const { topic, mcq } = req.body;
-    if (!topic || !mcq) return res.status(400).json({ message: 'topic and mcq are required' });
+    const { topic, subject, mcq } = req.body;
+    if (!mcq || (!topic && !subject)) return res.status(400).json({ message: 'mcq and either topic or subject are required' });
     // idempotent: return existing if present
-    const existing = await Bookmark.findOne({ user, topic, mcq }).lean();
+    const query = { user, mcq };
+    if (topic) query.topic = topic;
+    if (subject) query.subject = subject;
+
+    const existing = await Bookmark.findOne(query).lean();
     if (existing) return res.json(existing);
-    const bm = await Bookmark.create({ user, topic, mcq });
+    const bm = await Bookmark.create({ user, topic, subject, mcq });
     res.status(201).json(bm);
   } catch (err) {
     if (err.code === 11000) {
       // race: find and return
-      const found = await Bookmark.findOne({ user: req.user._id, topic: req.body.topic, mcq: req.body.mcq }).lean();
+      const query = { user: req.user._id, mcq: req.body.mcq };
+      if (req.body.topic) query.topic = req.body.topic;
+      if (req.body.subject) query.subject = req.body.subject;
+      const found = await Bookmark.findOne(query).lean();
       if (found) return res.json(found);
     }
     next(err);
@@ -36,9 +43,10 @@ export const deleteBookmark = async (req, res, next) => {
 export const listBookmarks = async (req, res, next) => {
   try {
     const user = req.user._id;
-    const topic = req.query.topic;
+    const { topic, subject } = req.query;
     const filter = { user };
     if (topic) filter.topic = topic;
+    if (subject) filter.subject = subject;
     const items = await Bookmark.find(filter).populate('mcq').sort({ createdAt: -1 }).lean();
     res.json(items);
   } catch (err) {
