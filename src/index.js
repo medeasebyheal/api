@@ -218,15 +218,16 @@ app.use((err, req, res, _next) => {
   res.status(status).json({ message: err.message || 'Server error' });
 });
 
-// Only listen when not in serverless / worker mode
+// Only listen when not in serverless / worker mode.
+// Bind to 0.0.0.0 so Render (and other container platforms) can detect the
+// open port from outside the container. Node's default is 127.0.0.1, which
+// is invisible to external port scanners and causes "Port scan timeout" on Render.
 if (process.env.VERCEL !== '1' && process.env.CLOUDFLARE_WORKER !== '1' && process.env.SERVERLESS !== '1') {
-  app.listen(PORT, async () => {
-    console.log(`[medease-api] Server running on port ${PORT} -> http://localhost:${PORT}`);
-    try {
-      await connectDB();
-    } catch (err) {
-      console.error('[medease-api] Startup DB connection error:', err.message);
-    }
+  const HOST = '0.0.0.0';
+  app.listen(PORT, HOST, () => {
+    console.log(`[medease-api] Server listening on ${HOST}:${PORT}`);
+    console.log(`[medease-api] Environment: ${process.env.NODE_ENV || 'development'}`);
+    console.log(`[medease-api] /api/ping is available immediately (no DB required)`);
   });
 }
 
