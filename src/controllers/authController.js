@@ -5,7 +5,7 @@ import { UserPackage } from '../models/UserPackage.js';
 import { Plan } from '../models/Plan.js';
 import { Package } from '../models/Package.js';
 import { OtpVerification } from '../models/OtpVerification.js';
-import { sendRegistrationConfirmation, sendOtpVerification } from '../utils/email.js';
+import { sendRegistrationConfirmation, sendOtpVerification, sendEmail, wrapEmailHtml } from '../utils/email.js';
 import { uploadToCloudinary } from '../config/cloudinary.js';
 import { Session } from '../models/Session.js';
 import { PasswordResetToken } from '../models/PasswordResetToken.js';
@@ -177,8 +177,10 @@ export const login = async (req, res, next) => {
         if (!otpResult.sent) {
           console.error('[2FA OTP EMAIL ERROR]', otpResult.error);
           return res.status(500).json({
-            message: `Failed to send device verification email: ${otpResult.error || 'Email service error'}. Please verify GMAIL_USER and GMAIL_APP_PASSWORD in production environment.`
+            message: `Failed to send device verification email: ${otpResult.error || 'Email service error'}. Please verify GMAIL_USER and GMAIL_APP_PASSWORD (or set RESEND_API_KEY if hosting on Render free tier, which blocks outbound SMTP ports 25, 465, 587).`,
+            error: otpResult.error
           });
+
         }
 
         return res.json({
@@ -575,3 +577,34 @@ export const deleteAccount = async (req, res, next) => {
     next(err);
   }
 };
+
+export const testEmail = async (req, res, next) => {
+  try {
+    const targetEmail = (req.body.email || process.env.GMAIL_USER || 'medeasebyheal@gmail.com').trim();
+    const result = await sendEmail({
+      to: targetEmail,
+      subject: 'MEDEASE – Test Email',
+      text: 'This is a test email from MedEase API server to verify email configuration.',
+      html: wrapEmailHtml('<p class="greeting">Email Delivery Confirmed</p><p class="body-text">This test confirms your MedEase email service is configured and reachable.</p>')
+    });
+
+    if (!result.sent) {
+      return res.status(500).json({
+        success: false,
+        message: `Failed to send test email: ${result.error}`,
+        transport: process.env.RESEND_API_KEY ? 'Resend API (HTTPS Port 443)' : 'SMTP (smtp.gmail.com:465/587)',
+        hint: 'If on Render Free tier, Render silently blocks ports 25, 465, and 587. Configure RESEND_API_KEY in Render environment variables or upgrade instance to allow SMTP egress.'
+      });
+    }
+
+    return res.json({
+      success: true,
+      message: `Test email successfully sent to ${targetEmail}`,
+      messageId: result.messageId,
+      transport: process.env.RESEND_API_KEY ? 'Resend API (HTTPS Port 443)' : 'SMTP (smtp.gmail.com:465/587)'
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+

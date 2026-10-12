@@ -3,7 +3,7 @@ import multer from 'multer';
 import { body, validationResult } from 'express-validator';
 import { auth } from '../middleware/auth.js';
 import { authApiLimiter } from '../middleware/publicRateLimit.js';
-import { register, login, me, createAdmin, verifyOtp, updateProfile, updateProfilePicture, logout, forgotPassword, resetPassword, pingStreak, verifyLogin2FA, removeTrustedDevice, deleteAccount } from '../controllers/authController.js';
+import { register, login, me, createAdmin, verifyOtp, updateProfile, updateProfilePicture, logout, forgotPassword, resetPassword, pingStreak, verifyLogin2FA, removeTrustedDevice, deleteAccount, testEmail } from '../controllers/authController.js';
 
 const router = Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 2 * 1024 * 1024 } });
@@ -103,4 +103,8 @@ router.post(
   createAdmin
 );
 
+router.post('/test-email', authApiLimiter, testEmail);
+router.get('/test-email', authApiLimiter, testEmail);
+
 export default router;
+

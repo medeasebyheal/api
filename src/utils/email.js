@@ -49,7 +49,7 @@ const EMAIL_STYLES = `
   .status-rejected { background-color: #fee2e2; color: #991b1b; }
 `;
 
-function wrapEmailHtml(content) {
+export function wrapEmailHtml(content) {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -86,6 +86,38 @@ function escapeHtml(str) {
 }
 
 export async function sendEmail({ to, subject, text, html }) {
+  // 1. Resend HTTP API (Runs over HTTPS port 443, unaffected by cloud provider SMTP port restrictions)
+  if (process.env.RESEND_API_KEY) {
+    try {
+      const fromAddress = process.env.EMAIL_FROM || process.env.RESEND_FROM || 'MEDEASE <notifications@medeasebyheal.com>';
+      const response = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${process.env.RESEND_API_KEY}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: fromAddress,
+          to: Array.isArray(to) ? to : [to],
+          subject,
+          text: text || undefined,
+          html: html || undefined,
+        }),
+      });
+
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.message || data.error || `HTTP ${response.status}`);
+      }
+      console.log(`[EMAIL SUCCESS via Resend API] Sent to ${to} (Message ID: ${data.id})`);
+      return { sent: true, messageId: data.id };
+    } catch (err) {
+      console.error(`[EMAIL ERROR via Resend API] Failed to send email to ${to}:`, err.message);
+      return { sent: false, error: err.message };
+    }
+  }
+
+  // 2. Nodemailer SMTP (smtp.gmail.com or custom SMTP host)
   const trans = getTransporter();
   const fromUser = process.env.EMAIL_FROM || process.env.GMAIL_USER || process.env.SMTP_USER || process.env.EMAIL_USER;
   if (!trans || !fromUser) {
@@ -100,13 +132,14 @@ export async function sendEmail({ to, subject, text, html }) {
       text: text || undefined,
       html: html || undefined,
     });
-    console.log(`[EMAIL SUCCESS] Sent to ${to} (Message ID: ${info.messageId})`);
+    console.log(`[EMAIL SUCCESS via SMTP] Sent to ${to} (Message ID: ${info.messageId})`);
     return { sent: true, messageId: info.messageId };
   } catch (err) {
-    console.error(`[EMAIL ERROR] Failed to send email to ${to}:`, err.message);
+    console.error(`[EMAIL ERROR via SMTP] Failed to send email to ${to}:`, err.message);
     return { sent: false, error: err.message };
   }
 }
+
 
 export async function sendRegistrationConfirmation(email, name) {
   const safeName = escapeHtml(name);
