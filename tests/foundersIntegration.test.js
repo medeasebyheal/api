@@ -10,6 +10,8 @@ import {
   getUnreadStatus,
   markAsRead,
   reactToPost,
+  getAdminPosts,
+  getAdminPostReactions,
 } from '../src/controllers/founderPostController.js';
 
 describe('Founders Corner Database Integration Tests', () => {
@@ -142,4 +144,54 @@ describe('Founders Corner Database Integration Tests', () => {
     });
     assert.ok(readRecord);
   });
+
+  it('verifies getAdminPosts and getAdminPostReactions populate user details in reactions', async () => {
+    // Add a reaction to testPost by testUser
+    await reactToPost(
+      { params: { id: String(testPost._id) }, body: { reactionType: 'insightful' }, user: { _id: testUser._id } },
+      { json: () => {}, status: () => ({ json: () => {} }) }
+    );
+
+    // Test getAdminPosts
+    let adminPostsData = null;
+    const reqAdmin = { query: { page: '1', limit: '20' } };
+    const resAdmin = {
+      json: (data) => {
+        adminPostsData = data;
+      },
+      status: () => resAdmin,
+    };
+    await getAdminPosts(reqAdmin, resAdmin);
+    assert.ok(adminPostsData);
+    assert.ok(Array.isArray(adminPostsData.posts));
+    const targetPost = adminPostsData.posts.find((p) => String(p._id) === String(testPost._id));
+    assert.ok(targetPost);
+    assert.ok(Array.isArray(targetPost.reactions));
+    assert.ok(targetPost.reactions.length > 0);
+    const populatedReaction = targetPost.reactions.find((r) => r.userId && String(r.userId._id) === String(testUser._id));
+    assert.ok(populatedReaction);
+    assert.equal(populatedReaction.type, 'insightful');
+    assert.equal(populatedReaction.userId.name, testUser.name);
+    assert.equal(populatedReaction.userId.email, testUser.email);
+
+    // Test getAdminPostReactions
+    let breakdownData = null;
+    const reqBreakdown = { params: { id: String(testPost._id) } };
+    const resBreakdown = {
+      json: (data) => {
+        breakdownData = data;
+      },
+      status: () => resBreakdown,
+    };
+    await getAdminPostReactions(reqBreakdown, resBreakdown);
+    assert.ok(breakdownData);
+    assert.equal(String(breakdownData.postId), String(testPost._id));
+    assert.equal(breakdownData.reactionCounts.insightful, 1);
+    assert.ok(Array.isArray(breakdownData.reactions));
+    assert.equal(breakdownData.reactions.length, 1);
+    assert.equal(breakdownData.reactions[0].type, 'insightful');
+    assert.equal(breakdownData.reactions[0].userId.name, testUser.name);
+    assert.equal(breakdownData.reactions[0].userId.email, testUser.email);
+  });
 });
+

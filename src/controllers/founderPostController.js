@@ -355,6 +355,7 @@ export const getAdminPosts = async (req, res) => {
 
     const [posts, total] = await Promise.all([
       FounderPost.find(query)
+        .populate('reactions.userId', 'name email avatarUrl college university academicDetails role contact')
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(limit)
@@ -374,6 +375,43 @@ export const getAdminPosts = async (req, res) => {
   } catch (error) {
     console.error('Error fetching admin posts:', error);
     res.status(500).json({ message: 'Failed to fetch posts' });
+  }
+};
+
+/**
+ * GET /api/founders-corner/admin/posts/:id/reactions
+ * Get detailed breakdown of all user reactions for a specific post
+ */
+export const getAdminPostReactions = async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ message: 'Invalid post ID' });
+    }
+
+    const post = await FounderPost.findOne({ _id: id, deleted: { $ne: true } })
+      .select('title tag content reactionCounts reactions publishedAt createdAt')
+      .populate('reactions.userId', 'name email avatarUrl college university academicDetails role contact')
+      .lean();
+
+    if (!post) {
+      return res.status(404).json({ message: 'Post not found' });
+    }
+
+    const reactions = Array.isArray(post.reactions)
+      ? [...post.reactions].sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0))
+      : [];
+
+    res.json({
+      postId: post._id,
+      title: post.title,
+      tag: post.tag,
+      reactionCounts: post.reactionCounts || { like: 0, love: 0, applause: 0, insightful: 0, helpful: 0, total: 0 },
+      reactions,
+    });
+  } catch (error) {
+    console.error('Error fetching admin post reactions:', error);
+    res.status(500).json({ message: 'Failed to fetch post reactions' });
   }
 };
 

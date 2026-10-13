@@ -7,6 +7,7 @@ import {
   reactToPost,
   getPostById,
   getAdminPosts,
+  getAdminPostReactions,
   createAdminPost,
   updateAdminPost,
   togglePublishAdminPost,
@@ -24,6 +25,7 @@ router.get('/posts/:id', auth, getPostById);
 
 // ─── Admin Endpoints ───────────────────────────────────────────
 router.get('/admin/posts', auth, requireRole('admin'), getAdminPosts);
+router.get('/admin/posts/:id/reactions', auth, requireRole('admin'), getAdminPostReactions);
 router.post('/admin/posts', auth, requireRole('admin'), createAdminPost);
 router.put('/admin/posts/:id', auth, requireRole('admin'), updateAdminPost);
 router.patch('/admin/posts/:id/publish', auth, requireRole('admin'), togglePublishAdminPost);
