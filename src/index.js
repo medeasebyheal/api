@@ -22,6 +22,8 @@ import pdfRoutes from './routes/pdfRoutes.js';
 import enrollmentRoutes from './routes/enrollmentRoutes.js';
 import announcementRoutes from './routes/announcementRoutes.js';
 import founderPostRoutes from './routes/founderPostRoutes.js';
+import appVersionRoutes from './routes/appVersionRoutes.js';
+import { checkAppVersion } from './middleware/checkAppVersion.js';
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -121,6 +123,10 @@ const corsOptions = {
     'x-device-id',
     'x-device-name',
     'x-super-admin-secret',
+    'x-client-platform',
+    'x-app-platform',
+    'x-app-version',
+    'x-app-build',
   ],
   optionsSuccessStatus: 204,
   maxAge: 86400, // 24 hours preflight cache
@@ -141,7 +147,7 @@ app.use((req, res, next) => {
       res.setHeader('Access-Control-Allow-Credentials', 'true');
       res.setHeader(
         'Access-Control-Allow-Headers',
-        'Origin, X-Requested-With, Content-Type, Accept, Authorization, x-device-id, x-device-name, x-super-admin-secret'
+        'Origin, X-Requested-With, Content-Type, Accept, Authorization, x-device-id, x-device-name, x-super-admin-secret, x-client-platform, x-app-platform, x-app-version, x-app-build'
       );
       res.setHeader(
         'Access-Control-Allow-Methods',
@@ -205,6 +211,10 @@ app.use('/api/pdfs', pdfRoutes);
 app.use('/api/admin/enrollment', enrollmentRoutes);
 app.use('/api/announcements', announcementRoutes);
 app.use('/api/founders-corner', founderPostRoutes);
+app.use('/api/app-version', appVersionRoutes);
+
+// Opt-in version enforcement middleware for mobile clients
+app.use(checkAppVersion);
 
 app.use((err, req, res, _next) => {
   const origin = req.headers.origin;
