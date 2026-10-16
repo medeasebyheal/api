@@ -704,12 +704,21 @@ export const testEmail = async (req, res, next) => {
       html: wrapEmailHtml('<p class="greeting">Email Delivery Confirmed</p><p class="body-text">This test confirms your MedEase email service is configured and reachable.</p>')
     });
 
+    const getTransportName = (provider) => {
+      if (provider === 'brevo') return 'Brevo API (HTTPS Port 443)';
+      if (provider === 'resend') return 'Resend API (HTTPS Port 443)';
+      if (provider === 'smtp') return 'SMTP (smtp.gmail.com:465/587)';
+      return process.env.RESEND_API_KEY ? 'Resend API (HTTPS Port 443)' : (process.env.BREVO_API_KEY ? 'Brevo API (HTTPS Port 443)' : 'SMTP (smtp.gmail.com:465/587)');
+    };
+
     if (!result.sent) {
       return res.status(500).json({
         success: false,
         message: `Failed to send test email: ${result.error}`,
-        transport: process.env.RESEND_API_KEY ? 'Resend API (HTTPS Port 443)' : 'SMTP (smtp.gmail.com:465/587)',
-        hint: 'If on Render Free tier, Render silently blocks ports 25, 465, and 587. Configure RESEND_API_KEY in Render environment variables or upgrade instance to allow SMTP egress.'
+        provider: result.provider || 'none',
+        fallbackTriggered: !!result.fallbackTriggered,
+        transport: getTransportName(result.provider),
+        hint: 'If on Render Free tier, Render silently blocks ports 25, 465, and 587. Configure RESEND_API_KEY or BREVO_API_KEY in Render environment variables or upgrade instance to allow SMTP egress.'
       });
     }
 
@@ -717,7 +726,9 @@ export const testEmail = async (req, res, next) => {
       success: true,
       message: `Test email successfully sent to ${targetEmail}`,
       messageId: result.messageId,
-      transport: process.env.RESEND_API_KEY ? 'Resend API (HTTPS Port 443)' : 'SMTP (smtp.gmail.com:465/587)'
+      provider: result.provider,
+      fallbackTriggered: !!result.fallbackTriggered,
+      transport: getTransportName(result.provider)
     });
   } catch (err) {
     next(err);

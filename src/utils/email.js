@@ -93,64 +93,452 @@ function getFromAddress() {
   return `MEDEASE <${from}>`;
 }
 
-export async function sendEmail({ to, subject, text, html }) {
-  const fromAddress = getFromAddress();
+export function parseEmailAddress(addressStr, defaultName = 'MEDEASE') {
+  if (!addressStr || typeof addressStr !== 'string') {
+    return { name: defaultName, email: 'hello@medeasebyheal.com' };
+  }
+  const trimmed = addressStr.trim();
+  const match = trimmed.match(/^(.*?)\s*<([^>]+)>$/);
+  if (match) {
+    const name = match[1].replace(/^["']|["']$/g, '').trim() || defaultName;
+    const email = match[2].trim();
+    return { name, email };
+  }
+  return { name: defaultName, email: trimmed };
+}
 
-  // 1. Resend HTTP API (Runs over HTTPS port 443, unaffected by cloud provider SMTP port restrictions)
-  if (process.env.RESEND_API_KEY) {
-    try {
-      const response = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${process.env.RESEND_API_KEY}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          from: fromAddress,
-          to: Array.isArray(to) ? to : [to],
-          subject,
-          text: text || undefined,
-          html: html || undefined,
-        }),
-      });
+export function formatBrevoRecipients(to) {
+  const list = Array.isArray(to) ? to : [to];
+  return list.map(item => {
+    if (typeof item === 'string') {
+      const parsed = parseEmailAddress(item, '');
+      return parsed.name ? { email: parsed.email, name: parsed.name } : { email: parsed.email };
+    }
+    if (item && typeof item === 'object') {
+      return {
+        email: item.email,
+        ...(item.name ? { name: item.name } : {})
+      };
+    }
+    return { email: String(item || '') };
+  });
+}
 
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.message || data.error || `HTTP ${response.status}`);
-      }
-      console.log(`[EMAIL SUCCESS via Resend API] Sent to ${to} (Message ID: ${data.id})`);
-      return { sent: true, messageId: data.id };
-    } catch (err) {
-      console.error(`[EMAIL ERROR via Resend API] Failed to send email to ${to}:`, err.message);
-      return { sent: false, error: err.message };
+function summarizeRecipients(to) {
+  if (Array.isArray(to)) {
+    return to.map(r => (typeof r === 'object' && r ? r.email : String(r))).join(', ');
+  }
+  if (typeof to === 'object' && to) {
+    return to.email || JSON.stringify(to);
+  }
+  return String(to || '');
+}
+
+function getBrevoSender() {
+  const rawFrom = (process.env.BREVO_FROM || process.env.EMAIL_FROM || process.env.RESEND_FROM || 'hello@medeasebyheal.com').trim();
+  return parseEmailAddress(rawFrom, 'MEDEASE');
+}
+
+export function isResendQuotaError({ status, data, headers, message, error } = {}) {
+  const statusCode = status || data?.statusCode || data?.error?.statusCode;
+  const name = String(data?.name || data?.error?.name || data?.error || error || '').toLowerCase();
+  const msg = String(data?.message || data?.error?.message || message || '').toLowerCase();
+
+  // 1. Check Resend response header if available
+  if (headers && typeof headers.get === 'function') {
+    const dailyQuotaHeader = headers.get('x-resend-daily-quota');
+    if (dailyQuotaHeader === '0') {
+      return true;
     }
   }
 
-  // 2. Nodemailer SMTP (smtp.gmail.com or custom SMTP host)
-  const trans = getTransporter();
-  const authUser = process.env.GMAIL_USER || process.env.SMTP_USER || process.env.EMAIL_USER;
-  if (!trans || !authUser) {
-    console.error('[EMAIL ERROR] Transporter not configured. Check GMAIL_USER and GMAIL_APP_PASSWORD environment variables.');
-    return { sent: false, error: 'Email not configured on server (missing GMAIL_USER or GMAIL_APP_PASSWORD)' };
+  // 2. Explicit error names emitted by Resend API
+  if (
+    name === 'daily_quota_exceeded' ||
+    name === 'monthly_quota_exceeded' ||
+    name === 'quota_exceeded'
+  ) {
+    return true;
   }
-  try {
-    const info = await trans.sendMail({
-      from: fromAddress,
-      to,
-      subject,
-      text: text || undefined,
-      html: html || undefined,
-    });
-    console.log(`[EMAIL SUCCESS via SMTP] Sent to ${to} (Message ID: ${info.messageId})`);
-    return { sent: true, messageId: info.messageId };
-  } catch (err) {
-    console.error(`[EMAIL ERROR via SMTP] Failed to send email to ${to}:`, err.message);
-    return { sent: false, error: err.message };
+
+  // 3. Known quota / daily limit keywords
+  const quotaKeywords = [
+    'daily_quota_exceeded',
+    'monthly_quota_exceeded',
+    'quota_exceeded',
+    'daily quota',
+    'daily sending quota',
+    'daily email quota',
+    'daily limit',
+    'monthly quota',
+    'quota exceeded',
+    'free tier limit',
+    'free-tier limit',
+    'free tier quota',
+    'free plan limit',
+    'exceeded your daily',
+    'exceeded the daily',
+    'reached your daily',
+    'reached the daily',
+    'upgrade your plan',
+    'upgrade to send more'
+  ];
+
+  const matchesKeyword = quotaKeywords.some(keyword => msg.includes(keyword) || name.includes(keyword));
+
+  // If HTTP 429 Too Many Requests
+  if (statusCode === 429) {
+    // Standard burst rate limit (10 req/s) is NOT daily quota exhaustion unless msg specifies quota
+    if (name === 'rate_limit_exceeded' && !msg.includes('daily') && !msg.includes('quota')) {
+      return false;
+    }
+    return matchesKeyword || name.includes('quota');
+  }
+
+  // If HTTP 403 or 422 with explicit quota keyword
+  if ((statusCode === 403 || statusCode === 422) && matchesKeyword) {
+    return true;
+  }
+
+  return false;
+}
+
+// In-memory idempotency cache & in-flight de-duplication
+const idempotencyCache = new Map();
+const inFlightRequests = new Map();
+const IDEMPOTENCY_TTL_MS = 10 * 60 * 1000; // 10 minutes
+
+function cleanExpiredIdempotencyKeys() {
+  const now = Date.now();
+  for (const [key, entry] of idempotencyCache.entries()) {
+    if (now - entry.timestamp > IDEMPOTENCY_TTL_MS) {
+      idempotencyCache.delete(key);
+    }
   }
 }
 
+export function _clearIdempotencyCache() {
+  idempotencyCache.clear();
+  inFlightRequests.clear();
+}
 
-export async function sendRegistrationConfirmation(email, name) {
+async function sendWithResend({ to, subject, text, html, idempotencyKey }) {
+  const fromAddress = getFromAddress();
+  const headers = {
+    'Authorization': `Bearer ${process.env.RESEND_API_KEY}`,
+    'Content-Type': 'application/json',
+  };
+  if (idempotencyKey) {
+    headers['Idempotency-Key'] = idempotencyKey;
+  }
+
+  const response = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      from: fromAddress,
+      to: Array.isArray(to) ? to : [to],
+      subject,
+      text: text || undefined,
+      html: html || undefined,
+    }),
+    signal: AbortSignal.timeout(15000),
+  });
+
+  const data = await response.json().catch(() => ({}));
+
+  if (!response.ok) {
+    const errorMsg = data.message || data.error || `HTTP ${response.status} ${response.statusText}`;
+    const isQuota = isResendQuotaError({
+      status: response.status,
+      data,
+      headers: response.headers,
+      message: errorMsg,
+    });
+    return {
+      success: false,
+      isQuotaExceeded: isQuota,
+      status: response.status,
+      error: errorMsg,
+      data,
+    };
+  }
+
+  return {
+    success: true,
+    messageId: data.id,
+  };
+}
+
+async function sendWithBrevo({ to, subject, text, html, idempotencyKey }) {
+  if (!process.env.BREVO_API_KEY) {
+    return {
+      success: false,
+      error: 'BREVO_API_KEY not configured in environment',
+    };
+  }
+
+  const sender = getBrevoSender();
+  const formattedTo = formatBrevoRecipients(to);
+
+  const headers = {
+    'accept': 'application/json',
+    'api-key': process.env.BREVO_API_KEY,
+    'content-type': 'application/json',
+  };
+
+  if (idempotencyKey) {
+    headers['Idempotency-Key'] = idempotencyKey;
+  }
+
+  const body = {
+    sender,
+    to: formattedTo,
+    subject,
+  };
+
+  if (html) body.htmlContent = html;
+  if (text) body.textContent = text;
+  if (idempotencyKey) {
+    body.headers = {
+      'X-Mailin-custom': idempotencyKey,
+      'Idempotency-Key': idempotencyKey,
+    };
+  }
+
+  const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(15000),
+  });
+
+  const data = await response.json().catch(() => ({}));
+
+  if (!response.ok) {
+    const errorMsg = data.message || data.code || `HTTP ${response.status} ${response.statusText}`;
+    return {
+      success: false,
+      status: response.status,
+      error: errorMsg,
+      data,
+    };
+  }
+
+  return {
+    success: true,
+    messageId: data.messageId || data.id,
+  };
+}
+
+async function sendWithSmtp({ to, subject, text, html }) {
+  const trans = getTransporter();
+  const authUser = process.env.GMAIL_USER || process.env.SMTP_USER || process.env.EMAIL_USER;
+  if (!trans || !authUser) {
+    return {
+      success: false,
+      error: 'SMTP transporter not configured on server (missing GMAIL_USER or GMAIL_APP_PASSWORD)',
+    };
+  }
+
+  const fromAddress = getFromAddress();
+  const info = await trans.sendMail({
+    from: fromAddress,
+    to,
+    subject,
+    text: text || undefined,
+    html: html || undefined,
+  });
+
+  return {
+    success: true,
+    messageId: info.messageId,
+  };
+}
+
+export async function sendEmail({ to, subject, text, html, idempotencyKey }) {
+  const recipientSummary = summarizeRecipients(to);
+
+  // Idempotency check & cache lookup
+  if (idempotencyKey) {
+    cleanExpiredIdempotencyKeys();
+    const cached = idempotencyCache.get(idempotencyKey);
+    if (cached && (Date.now() - cached.timestamp < IDEMPOTENCY_TTL_MS)) {
+      console.log(`[EMAIL IDEMPOTENCY] Replay prevented for idempotency key "${idempotencyKey}" (Original Message ID: ${cached.result.messageId})`);
+      return { ...cached.result, duplicatePrevented: true };
+    }
+
+    if (inFlightRequests.has(idempotencyKey)) {
+      console.log(`[EMAIL IDEMPOTENCY] Joining in-flight request for idempotency key "${idempotencyKey}"`);
+      return inFlightRequests.get(idempotencyKey);
+    }
+  }
+
+  const executeSend = async () => {
+    // 1. Primary: Resend HTTP API
+    if (process.env.RESEND_API_KEY) {
+      try {
+        const resendResult = await sendWithResend({ to, subject, text, html, idempotencyKey });
+
+        if (resendResult.success) {
+          console.log(`[EMAIL SUCCESS via Resend API] Sent to ${recipientSummary} (Message ID: ${resendResult.messageId})`);
+          return {
+            sent: true,
+            messageId: resendResult.messageId,
+            provider: 'resend',
+            fallbackTriggered: false,
+          };
+        }
+
+        // Resend failed - determine if it is due to daily sending quota exhaustion
+        if (resendResult.isQuotaExceeded) {
+          console.warn(`[EMAIL FALLBACK] Resend daily sending quota exhausted (${resendResult.error}). Attempting automatic fallback to Brevo for recipient: ${recipientSummary}`);
+
+          // Automatic Fallback to Brevo
+          if (process.env.BREVO_API_KEY) {
+            try {
+              const brevoResult = await sendWithBrevo({ to, subject, text, html, idempotencyKey });
+
+              if (brevoResult.success) {
+                console.log(`[EMAIL SUCCESS via Brevo API (Fallback)] Sent to ${recipientSummary} (Message ID: ${brevoResult.messageId})`);
+                return {
+                  sent: true,
+                  messageId: brevoResult.messageId,
+                  provider: 'brevo',
+                  fallbackTriggered: true,
+                };
+              }
+
+              console.error(`[EMAIL ERROR via Brevo API (Fallback)] Failed to send email to ${recipientSummary}: ${brevoResult.error}`);
+              console.error(`[EMAIL DELIVERY FAILED] Both Resend and Brevo providers failed for recipient: ${recipientSummary}`);
+              return {
+                sent: false,
+                error: `Resend daily quota exhausted (${resendResult.error}); Brevo fallback failed: ${brevoResult.error}`,
+                provider: 'brevo',
+                fallbackTriggered: true,
+              };
+            } catch (brevoErr) {
+              console.error(`[EMAIL ERROR via Brevo API (Fallback)] Exception while sending email to ${recipientSummary}: ${brevoErr.message}`);
+              return {
+                sent: false,
+                error: `Resend daily quota exhausted (${resendResult.error}); Brevo fallback error: ${brevoErr.message}`,
+                provider: 'brevo',
+                fallbackTriggered: true,
+              };
+            }
+          } else {
+            console.error(`[EMAIL ERROR] Resend daily sending quota exhausted (${resendResult.error}), but Brevo fallback is not configured (missing BREVO_API_KEY).`);
+            return {
+              sent: false,
+              error: `Resend daily quota exhausted (${resendResult.error}); Brevo fallback unavailable (BREVO_API_KEY not configured)`,
+              provider: 'resend',
+              fallbackTriggered: false,
+            };
+          }
+        }
+
+        // Non-quota Resend failure (e.g. 400 Bad Request, 401 Unauthorized, etc.)
+        // DO NOT fallback to Brevo to prevent duplicate delivery or unnecessary provider switching
+        console.error(`[EMAIL ERROR via Resend API] Failed to send email to ${recipientSummary}: ${resendResult.error} (Fallback not triggered: non-quota error)`);
+        return {
+          sent: false,
+          error: resendResult.error,
+          provider: 'resend',
+          fallbackTriggered: false,
+        };
+      } catch (resendErr) {
+        // Network timeout / connection reset / fetch exception
+        // DO NOT fallback to Brevo on ambiguous network timeouts to prevent duplicate delivery!
+        console.error(`[EMAIL ERROR via Resend API] Network or connection error to ${recipientSummary}: ${resendErr.message} (Fallback not triggered to prevent duplicate delivery)`);
+        return {
+          sent: false,
+          error: resendErr.message,
+          provider: 'resend',
+          fallbackTriggered: false,
+        };
+      }
+    }
+
+    // 2. Direct Brevo API (if RESEND_API_KEY is not set but BREVO_API_KEY is configured)
+    if (process.env.BREVO_API_KEY) {
+      try {
+        const brevoResult = await sendWithBrevo({ to, subject, text, html, idempotencyKey });
+        if (brevoResult.success) {
+          console.log(`[EMAIL SUCCESS via Brevo API] Sent to ${recipientSummary} (Message ID: ${brevoResult.messageId})`);
+          return {
+            sent: true,
+            messageId: brevoResult.messageId,
+            provider: 'brevo',
+            fallbackTriggered: false,
+          };
+        }
+        console.error(`[EMAIL ERROR via Brevo API] Failed to send email to ${recipientSummary}: ${brevoResult.error}`);
+        return {
+          sent: false,
+          error: brevoResult.error,
+          provider: 'brevo',
+          fallbackTriggered: false,
+        };
+      } catch (err) {
+        console.error(`[EMAIL ERROR via Brevo API] Exception sending email to ${recipientSummary}: ${err.message}`);
+        return {
+          sent: false,
+          error: err.message,
+          provider: 'brevo',
+          fallbackTriggered: false,
+        };
+      }
+    }
+
+    // 3. Fallback to Nodemailer SMTP (smtp.gmail.com or custom SMTP host)
+    try {
+      const smtpResult = await sendWithSmtp({ to, subject, text, html });
+      if (smtpResult.success) {
+        console.log(`[EMAIL SUCCESS via SMTP] Sent to ${recipientSummary} (Message ID: ${smtpResult.messageId})`);
+        return {
+          sent: true,
+          messageId: smtpResult.messageId,
+          provider: 'smtp',
+          fallbackTriggered: false,
+        };
+      }
+      console.error(`[EMAIL ERROR via SMTP] Failed to send email to ${recipientSummary}: ${smtpResult.error}`);
+      return {
+        sent: false,
+        error: smtpResult.error,
+        provider: 'smtp',
+        fallbackTriggered: false,
+      };
+    } catch (err) {
+      console.error(`[EMAIL ERROR via SMTP] Failed to send email to ${recipientSummary}: ${err.message}`);
+      return {
+        sent: false,
+        error: err.message,
+        provider: 'smtp',
+        fallbackTriggered: false,
+      };
+    }
+  };
+
+  if (idempotencyKey) {
+    const sendPromise = executeSend();
+    inFlightRequests.set(idempotencyKey, sendPromise);
+    try {
+      const result = await sendPromise;
+      if (result && result.sent) {
+        idempotencyCache.set(idempotencyKey, { result, timestamp: Date.now() });
+      }
+      return result;
+    } finally {
+      inFlightRequests.delete(idempotencyKey);
+    }
+  }
+
+  return await executeSend();
+}
+
+
+export async function sendRegistrationConfirmation(email, name, options = {}) {
   const safeName = escapeHtml(name);
   return sendEmail({
     to: email,
@@ -167,10 +555,11 @@ export async function sendRegistrationConfirmation(email, name) {
       </ul>
       <p class="body-text">We're glad to have you on board.</p>
     `),
+    idempotencyKey: options?.idempotencyKey,
   });
 }
 
-export async function sendPaymentReceived(email, name, subscriptionId) {
+export async function sendPaymentReceived(email, name, subscriptionId, options = {}) {
   const safeName = escapeHtml(name);
   const safeSub = escapeHtml(subscriptionId);
   return sendEmail({
@@ -185,10 +574,11 @@ export async function sendPaymentReceived(email, name, subscriptionId) {
       <div class="divider"></div>
       <p class="body-text">Thank you for choosing MEDEASE.</p>
     `),
+    idempotencyKey: options?.idempotencyKey,
   });
 }
 
-export async function sendPaymentApproved(email, name, subscriptionId) {
+export async function sendPaymentApproved(email, name, subscriptionId, options = {}) {
   const safeName = escapeHtml(name);
   const safeSub = escapeHtml(subscriptionId);
   return sendEmail({
@@ -203,10 +593,11 @@ export async function sendPaymentApproved(email, name, subscriptionId) {
       <div class="divider"></div>
       <p class="body-text">Happy studying!</p>
     `),
+    idempotencyKey: options?.idempotencyKey,
   });
 }
 
-export async function sendPaymentRejected(email, name, reason) {
+export async function sendPaymentRejected(email, name, reason, options = {}) {
   const safeName = escapeHtml(name);
   const safeReason = reason ? escapeHtml(reason) : '';
   return sendEmail({
@@ -220,10 +611,11 @@ export async function sendPaymentRejected(email, name, reason) {
       ${safeReason ? `<div class="reason-box"><strong>Reason:</strong> ${safeReason}</div>` : ''}
       <p class="body-text">If you have questions or would like to try again, please contact us or make a new payment.</p>
     `),
+    idempotencyKey: options?.idempotencyKey,
   });
 }
 
-export async function sendOtpVerification(email, otp, name) {
+export async function sendOtpVerification(email, otp, name, options = {}) {
   const safeName = escapeHtml(name);
   const safeOtp = escapeHtml(otp);
   return sendEmail({
@@ -236,10 +628,11 @@ export async function sendOtpVerification(email, otp, name) {
       <p style="text-align: center; margin: 20px 0;"><span class="otp-box">${safeOtp}</span></p>
       <p class="body-text">This code expires in <strong>10 minutes</strong>. If you did not request this, please ignore this email.</p>
     `),
+    idempotencyKey: options?.idempotencyKey,
   });
 }
 
-export async function sendAccountVerified(email, name) {
+export async function sendAccountVerified(email, name, options = {}) {
   const safeName = escapeHtml(name);
   return sendEmail({
     to: email,
@@ -250,10 +643,11 @@ export async function sendAccountVerified(email, name) {
       <p class="body-text"><span class="status-badge status-success">Account verified</span></p>
       <p class="body-text">Your account has been verified by our team. You now have full access to MEDEASE. Log in and start learning.</p>
     `),
+    idempotencyKey: options?.idempotencyKey,
   });
 }
 
-export async function sendPasswordResetEmail(email, token, name) {
+export async function sendPasswordResetEmail(email, token, name, options = {}) {
   const safeName = escapeHtml(name || '');
   const resetUrl = `${process.env.CLIENT_URL || 'http://localhost:5173'}/reset-password?token=${encodeURIComponent(token)}&email=${encodeURIComponent(email)}`;
   return sendEmail({
@@ -264,9 +658,10 @@ export async function sendPasswordResetEmail(email, token, name) {
       <p class="greeting">Hi ${safeName || 'there'},</p>
       <p class="body-text">We received a request to reset your password. Click the button below to reset it. This link is valid for ${process.env.PASSWORD_RESET_EXPIRES_MINUTES || 60} minutes.</p>
       <div style="text-align:center; margin: 24px 0;">
-        <a href="${resetUrl}" style="display:inline-block padding:12px 20px; border-radius:8px; background:linear-gradient(135deg,#0d9488,#0f766e); color:white; text-decoration:none; font-weight:600;">Reset password</a>
+        <a href="${resetUrl}" style="display:inline-block; padding:12px 20px; border-radius:8px; background:linear-gradient(135deg,#0d9488,#0f766e); color:white; text-decoration:none; font-weight:600;">Reset password</a>
       </div>
       <p class="body-text">If you didn't request a password reset, you can safely ignore this email.</p>
     `),
+    idempotencyKey: options?.idempotencyKey,
   });
 }
