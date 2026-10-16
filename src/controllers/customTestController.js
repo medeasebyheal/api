@@ -8,7 +8,7 @@ import { User } from '../models/User.js';
 import mongoose from 'mongoose';
 import { canAccessModule, canAccessTopic, isReviewerUser } from '../utils/access.js';
 import { normalizeMcq } from '../utils/mcqUtils.js';
-import { parseAcademicYear, isFreeTrialPackage } from '../config/freeTrial.js';
+import { parseAcademicYear, isFreeTrialPackage, isConfiguredTrialModule } from '../config/freeTrial.js';
 
 // Fisher-Yates array shuffle
 function shuffleArray(array) {
@@ -69,6 +69,15 @@ export const getAccessibleTopics = async (req, res, next) => {
           if (userYearNum != null && pkgYearNum != null && userYearNum !== pkgYearNum) {
             continue;
           }
+          if (pkg.moduleIds?.length) {
+            pkg.moduleIds.forEach((m) => {
+              const id = String(m._id || m);
+              if (isConfiguredTrialModule(userYearNum || pkgYearNum, id)) {
+                accessibleModuleSet.add(id);
+              }
+            });
+          }
+          continue;
         }
 
         if (pkg.moduleIds?.length) {

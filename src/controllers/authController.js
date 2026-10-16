@@ -21,7 +21,12 @@ import { Payment } from '../models/Payment.js';
 import { TopicAttempt } from '../models/TopicAttempt.js';
 import { sendPasswordResetEmail } from '../utils/email.js';
 import { getReviewerEmail } from '../utils/access.js';
-import { activateUserTrial } from '../config/freeTrial.js';
+import {
+  activateUserTrial,
+  parseAcademicYear,
+  getUserFreeTrialStatus,
+  getEligibleTrialModuleForYear,
+} from '../config/freeTrial.js';
 
 const signToken = (userId, sid) =>
   jwt.sign(sid ? { userId, sid } : { userId }, process.env.JWT_SECRET, { expiresIn: process.env.JWT_EXPIRES_IN || '7d' });
@@ -37,12 +42,16 @@ function generateOtp(length = 6) {
 
 export const register = async (req, res, next) => {
   try {
-    const { name, email, password, contact, university, college } = req.body;
+    const { name, email, password, contact, university, college, academicYear, year, academicDetails } = req.body;
     // basic server-side validation
     if (!name || !String(name).trim()) return res.status(400).json({ message: 'Full name is required' });
     if (!email || !/^\S+@\S+\.\S+$/.test(email)) return res.status(400).json({ message: 'A valid email is required' });
     if (!contact || String(contact).replace(/\D/g, '').length < 10) return res.status(400).json({ message: 'A valid contact number is required' });
     if (!university || !String(university).trim()) return res.status(400).json({ message: 'University is required' });
+    const parsedYear = parseAcademicYear(academicYear ?? year ?? academicDetails?.year);
+    if (!parsedYear || parsedYear < 1 || parsedYear > 5) {
+      return res.status(400).json({ message: 'A valid academic year (First Year, Second Year, Third Year, Fourth Year, or Fifth Year) is required' });
+    }
     const existing = await User.findOne({ email });
     if (existing) {
       return res.status(400).json({ message: 'Email already registered' });
@@ -71,7 +80,7 @@ export const register = async (req, res, next) => {
 
 export const verifyOtp = async (req, res, next) => {
   try {
-    const { email, otp, name, password, contact, university, college, academicDetails } = req.body;
+    const { email, otp, name, password, contact, university, college, academicYear, year, academicDetails } = req.body;
     if (!email || !otp) {
       return res.status(400).json({ message: 'Email and verification code are required' });
     }
@@ -89,6 +98,16 @@ export const verifyOtp = async (req, res, next) => {
       return res.status(400).json({ message: 'Verification code has expired' });
     }
 
+    const parsedYear = parseAcademicYear(academicYear ?? year ?? academicDetails?.year);
+    if (!parsedYear || parsedYear < 1 || parsedYear > 5) {
+      return res.status(400).json({ message: 'A valid academic year (First Year, Second Year, Third Year, Fourth Year, or Fifth Year) is required' });
+    }
+
+    const mergedAcademicDetails = {
+      ...(academicDetails || {}),
+      year: parsedYear,
+    };
+
     const user = await User.create({
       name,
       email,
@@ -96,7 +115,7 @@ export const verifyOtp = async (req, res, next) => {
       contact: contact || '',
       university,
       college,
-      academicDetails: academicDetails || {},
+      academicDetails: mergedAcademicDetails,
       role: 'student',
       isVerified: true,
     });
@@ -110,7 +129,7 @@ export const verifyOtp = async (req, res, next) => {
     }
 
     try {
-      await activateUserTrial(user._id, user.academicDetails?.year);
+      await activateUserTrial(user._id, parsedYear);
     } catch (err) {
       // do not block registration on failures here
     }
@@ -432,6 +451,7 @@ export const me = async (req, res, next) => {
       .lean();
     const cleanPackages = (packages || []).filter((up) => up && up.package);
     const userObj = { ...(req.user.toObject ? req.user.toObject() : req.user), packages: cleanPackages };
+    userObj.eligibleFreeTrial = getEligibleTrialModuleForYear(userObj.academicDetails?.year);
     // Always return fresh user data for /me to avoid 304 Not Modified for critical endpoints
     // and prevent stale cached responses in clients.
     res.setHeader('Cache-Control', 'no-store, max-age=0');
@@ -480,6 +500,7 @@ export const pingStreak = async (req, res, next) => {
     // Re-read only the fields we need from the saved user instead of a second findById
     const uObj = user.toObject();
     delete uObj.password;
+    uObj.eligibleFreeTrial = getEligibleTrialModuleForYear(uObj.academicDetails?.year);
     res.json({
       message: 'Streak updated',
       studyStreakDays: uObj.studyStreakDays || 0,
@@ -501,16 +522,13 @@ export const updateProfile = async (req, res, next) => {
     ).select('-password');
     if (!user) return res.status(404).json({ message: 'User not found' });
 
-    if (academicDetails?.year) {
-      try {
-        await activateUserTrial(user._id, academicDetails.year);
-      } catch (err) {
-        // Do not fail profile update if trial assignment fails
-      }
-    }
+    // Note: Academic-year changes DO NOT automatically activate new trials or reset existing trials.
+    // Preserves existing trial records and prevents unauthorized trial access across years.
 
     const packages = await UserPackage.find({ user: user._id, status: 'active' }).populate('package').lean();
-    res.json({ user: { ...user.toObject(), packages } });
+    const userObj = { ...user.toObject(), packages };
+    userObj.eligibleFreeTrial = getEligibleTrialModuleForYear(userObj.academicDetails?.year);
+    res.json({ user: userObj });
   } catch (err) {
     next(err);
   }
@@ -526,9 +544,19 @@ export const activateFreeTrial = async (req, res, next) => {
     res.json({
       message: 'Free trial processed',
       academicYear: result.academicYear,
+      alreadyActive: Boolean(result.alreadyActive),
       trialPackages: result.trialPackages,
       packages,
     });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const getFreeTrialStatus = async (req, res, next) => {
+  try {
+    const status = await getUserFreeTrialStatus(req.user._id);
+    res.json(status);
   } catch (err) {
     next(err);
   }

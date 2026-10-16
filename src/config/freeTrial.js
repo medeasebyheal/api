@@ -22,14 +22,20 @@ export const FREE_TRIAL_DURATION_HOURS = 168; // 7 days = 168 hours
 export const FREE_TRIAL_DURATION_DAYS = 7;
 export const FREE_TRIAL_DURATION_MS = FREE_TRIAL_DURATION_HOURS * 60 * 60 * 1000; // 604,800,000 ms
 
+/**
+ * Required Academic-Year-Based Free Trial Mapping:
+ * - First Year: Blood Module only (7 days)
+ * - Second Year: Nervous System I (7 days)
+ * - Third Year: Foundation Module II (7 days)
+ * - Fourth Year: Nervous System II & Psychiatry (7 days)
+ */
 export const FREE_TRIAL_MODULES_BY_YEAR = {
   1: [
-    { id: '699cf30625c8a20b48eb8caf', name: 'Foundation Module' },
     { id: '699fb1a6c51aa2cbcebe05a0', name: 'Blood Module' },
   ],
   2: [
-    { id: '69aa842e63de670f9d1d74d3', name: 'GIT & HEPATOBILIARY SYSTEM' },
     { id: '69ad0fbf7a37caf176f1170b', name: 'NERVOUS SYSTEM I' },
+    { id: '69aa842e63de670f9d1d74d3', name: 'GIT & HEPATOBILIARY SYSTEM' },
   ],
   3: [
     { id: '69a9d7bdfede1e2d0a88d57d', name: 'Foundation Module II' },
@@ -37,6 +43,13 @@ export const FREE_TRIAL_MODULES_BY_YEAR = {
   4: [
     { id: '6ac810632c2dedcfa3307110', name: 'NERVOUS SYSTEM II & PSYCHIATRY' },
   ],
+};
+
+export const ELIGIBLE_FREE_TRIAL_MODULE_BY_YEAR = {
+  1: { id: '699fb1a6c51aa2cbcebe05a0', name: 'Blood Module', durationDays: 7 },
+  2: { id: '69ad0fbf7a37caf176f1170b', name: 'Nervous System I', durationDays: 7 },
+  3: { id: '69a9d7bdfede1e2d0a88d57d', name: 'Foundation Module II', durationDays: 7 },
+  4: { id: '6ac810632c2dedcfa3307110', name: 'Nervous System II & Psychiatry', durationDays: 7 },
 };
 
 /**
@@ -89,6 +102,15 @@ export function getCanonicalTrialModuleIdsForYear(year) {
 }
 
 /**
+ * Returns the primary eligible free-trial module for an academic year.
+ */
+export function getEligibleTrialModuleForYear(year) {
+  const y = parseAcademicYear(year);
+  if (!y || !ELIGIBLE_FREE_TRIAL_MODULE_BY_YEAR[y]) return null;
+  return ELIGIBLE_FREE_TRIAL_MODULE_BY_YEAR[y];
+}
+
+/**
  * Checks if a specific module ID is configured as a free-trial module for a specific year.
  */
 export function isConfiguredTrialModule(year, moduleId) {
@@ -102,16 +124,33 @@ export function isConfiguredTrialModule(year, moduleId) {
 
 /**
  * Ensures that the Free Trial Package records in the database contain all
- * canonical free-trial modules for their respective academic years.
+ * canonical free-trial modules for their respective academic years, and removes
+ * any non-eligible modules (specifically Foundation Module from Year 1).
  */
 export async function syncFreeTrialPackagesInDb() {
   const updates = [];
+
+  // Strictly ensure Foundation Module is NOT in Year 1 trial packages
+  updates.push(
+    Package.updateMany(
+      {
+        year: 1,
+        $or: [
+          { name: /free[-\s]?trial/i },
+          { type: /free/i },
+          { planKey: 'free-trial' },
+        ],
+      },
+      {
+        $pull: { moduleIds: '699cf30625c8a20b48eb8caf' },
+      }
+    )
+  );
 
   for (const [yearStr, modules] of Object.entries(FREE_TRIAL_MODULES_BY_YEAR)) {
     const yearNum = parseInt(yearStr, 10);
     const moduleIds = modules.map((m) => m.id);
 
-    // Update existing packages matching this year and trial indicators
     updates.push(
       Package.updateMany(
         {
@@ -135,6 +174,7 @@ export async function syncFreeTrialPackagesInDb() {
 /**
  * Activates free-trial packages for a specific user, strictly restricted to their academic year.
  * Prevents extending or resetting existing trial records.
+ * Prevents activating additional trials if the user already has an active or expired trial.
  */
 export async function activateUserTrial(userId, requestedYear = null) {
   const user = await User.findById(userId);
@@ -142,8 +182,45 @@ export async function activateUserTrial(userId, requestedYear = null) {
 
   const targetYear = parseAcademicYear(requestedYear || user.academicDetails?.year) || 1;
 
-  // Sync DB packages so they include all canonical modules
+  // Sync DB packages so they reflect the canonical trial modules
   await syncFreeTrialPackagesInDb();
+
+  // Find all free trial package IDs across the system
+  const allTrialPkgIds = await Package.find({
+    $or: [
+      { name: /free[-\s]?trial/i },
+      { type: /free/i },
+      { planKey: 'free-trial' },
+    ],
+  }).distinct('_id');
+
+  // Check if user already has ANY free-trial UserPackage
+  const existingAnyTrial = await UserPackage.findOne({
+    user: user._id,
+    package: { $in: allTrialPkgIds },
+  }).populate('package');
+
+  if (existingAnyTrial) {
+    // PRESERVE existing timestamps: DO NOT extend or reset!
+    // Changing year does not grant new trials.
+    return {
+      userId: user._id,
+      academicYear: targetYear,
+      alreadyActive: true,
+      trialPackages: [
+        {
+          packageId: existingAnyTrial.package?._id || existingAnyTrial.package,
+          packageName: existingAnyTrial.package?.name || 'Free Trial',
+          year: existingAnyTrial.package?.year,
+          userPackageId: existingAnyTrial._id,
+          status: existingAnyTrial.status,
+          approvedAt: existingAnyTrial.approvedAt,
+          expiresAt: existingAnyTrial.expiresAt,
+          created: false,
+        },
+      ],
+    };
+  }
 
   // Find all free trial packages matching this academic year
   const trialPackages = await Package.find({
@@ -160,14 +237,12 @@ export async function activateUserTrial(userId, requestedYear = null) {
   const expiresAt = new Date(now.getTime() + FREE_TRIAL_DURATION_MS);
 
   for (const pkg of trialPackages) {
-    // Check if a UserPackage already exists for this user and package (regardless of status/expiry)
     const existing = await UserPackage.findOne({
       user: user._id,
       package: pkg._id,
     });
 
     if (existing) {
-      // PRESERVE existing timestamps: DO NOT extend or reset!
       results.push({
         packageId: pkg._id,
         packageName: pkg.name,
@@ -206,5 +281,60 @@ export async function activateUserTrial(userId, requestedYear = null) {
     userId: user._id,
     academicYear: targetYear,
     trialPackages: results,
+  };
+}
+
+/**
+ * Returns complete free trial status for a user, including eligible module and active countdown.
+ */
+export async function getUserFreeTrialStatus(userId) {
+  const user = await User.findById(userId).select('academicDetails freeTrialUsed').lean();
+  if (!user) return null;
+
+  const userYearNum = parseAcademicYear(user.academicDetails?.year);
+  const eligibleModule = userYearNum && ELIGIBLE_FREE_TRIAL_MODULE_BY_YEAR[userYearNum]
+    ? ELIGIBLE_FREE_TRIAL_MODULE_BY_YEAR[userYearNum]
+    : null;
+
+  const allTrialPkgIds = await Package.find({
+    $or: [
+      { name: /free[-\s]?trial/i },
+      { type: /free/i },
+      { planKey: 'free-trial' },
+    ],
+  }).distinct('_id');
+
+  const existingTrial = await UserPackage.findOne({
+    user: userId,
+    package: { $in: allTrialPkgIds },
+  }).populate('package').lean();
+
+  const now = new Date();
+  let trialStatus = 'not_started'; // 'not_started' | 'active' | 'expired'
+  let daysRemaining = 0;
+  let expiresAt = null;
+  let approvedAt = null;
+
+  if (existingTrial) {
+    expiresAt = existingTrial.expiresAt;
+    approvedAt = existingTrial.approvedAt;
+    if (existingTrial.expiresAt && new Date(existingTrial.expiresAt) <= now) {
+      trialStatus = 'expired';
+    } else {
+      trialStatus = 'active';
+      if (expiresAt) {
+        daysRemaining = Math.max(0, Math.ceil((new Date(expiresAt).getTime() - now.getTime()) / (1000 * 60 * 60 * 24)));
+      }
+    }
+  }
+
+  return {
+    academicYear: userYearNum,
+    eligibleModule,
+    trialStatus,
+    expiresAt,
+    approvedAt,
+    daysRemaining,
+    canActivate: !existingTrial && Boolean(eligibleModule),
   };
 }

@@ -13,25 +13,33 @@ import {
   FREE_TRIAL_DURATION_DAYS,
   FREE_TRIAL_DURATION_MS,
   FREE_TRIAL_MODULES_BY_YEAR,
+  ELIGIBLE_FREE_TRIAL_MODULE_BY_YEAR,
   isConfiguredTrialModule,
+  getEligibleTrialModuleForYear,
   parseAcademicYear,
   syncFreeTrialPackagesInDb,
   activateUserTrial,
+  getUserFreeTrialStatus,
 } from '../src/config/freeTrial.js';
 import { canAccessModule, canAccessTopic } from '../src/utils/access.js';
 
-describe('Free Trial System: Configuration, Academic Year Scoping & Access Control', () => {
-  const foundationModId = '699cf30625c8a20b48eb8caf'; // Year 1 Foundation
-  const bloodModId = '699fb1a6c51aa2cbcebe05a0';      // Year 1 Blood
-  const nervousOneModId = '69ad0fbf7a37caf176f1170b'; // Year 2 Nervous System I
-  const gitModId = '69aa842e63de670f9d1d74d3';        // Year 2 GIT & Hepatobiliary
-  const nervousTwoModId = '6ac810632c2dedcfa3307110'; // Year 4 Nervous System II & Psychiatry
+describe('Free Trial System: Academic Year Scoping, Mappings & Access Control', () => {
+  const foundationModId = '699cf30625c8a20b48eb8caf'; // Year 1 Foundation (Excluded from trial)
+  const bloodModId = '699fb1a6c51aa2cbcebe05a0';      // Year 1 Blood (Eligible trial)
+  const nervousOneModId = '69ad0fbf7a37caf176f1170b'; // Year 2 Nervous System I (Eligible trial)
+  const gitModId = '69aa842e63de670f9d1d74d3';        // Year 2 GIT & Hepatobiliary (Preserved)
+  const foundationTwoModId = '69a9d7bdfede1e2d0a88d57d'; // Year 3 Foundation Module II (Eligible trial)
+  const nervousTwoModId = '6ac810632c2dedcfa3307110'; // Year 4 Nervous System II & Psychiatry (Eligible trial)
 
   let userYear1;
   let userYear2;
+  let userYear3;
   let userYear4;
-  let sampleTopicY1;
+  let userNoYear;
+  let sampleTopicBlood;
+  let sampleTopicFoundation;
   let sampleTopicY2;
+  let sampleTopicY3;
   let sampleTopicY4;
 
   before(async () => {
@@ -40,7 +48,7 @@ describe('Free Trial System: Configuration, Academic Year Scoping & Access Contr
       await mongoose.connect(process.env.MONGODB_URI || 'mongodb://localhost:27017/medease');
     }
 
-    // Ensure packages in DB contain all canonical trial modules
+    // Ensure packages in DB contain canonical trial modules and exclude Foundation Module from Year 1
     await syncFreeTrialPackagesInDb();
 
     // Create test users for different academic years
@@ -62,6 +70,15 @@ describe('Free Trial System: Configuration, Academic Year Scoping & Access Contr
       academicDetails: { year: 2, institution: 'Test Medical College' },
     });
 
+    userYear3 = await User.create({
+      name: 'Year 3 Student',
+      email: `ft_user_y3_${Date.now()}@medease-test.com`,
+      password: 'Password123#Secure',
+      role: 'student',
+      isVerified: true,
+      academicDetails: { year: 3, institution: 'Test Medical College' },
+    });
+
     userYear4 = await User.create({
       name: 'Year 4 Student',
       email: `ft_user_y4_${Date.now()}@medease-test.com`,
@@ -71,33 +88,45 @@ describe('Free Trial System: Configuration, Academic Year Scoping & Access Contr
       academicDetails: { year: 4, institution: 'Test Medical College' },
     });
 
-    // Create dummy subject & topics under modules for topic access check
-    const subY1 = await Subject.create({ name: 'Y1 Test Subject', module: foundationModId });
-    sampleTopicY1 = await Topic.create({ name: 'Y1 Test Topic', subject: subY1._id });
+    // Existing user without academic year
+    userNoYear = await User.create({
+      name: 'Existing Student Without Year',
+      email: `ft_user_noyear_${Date.now()}@medease-test.com`,
+      password: 'Password123#Secure',
+      role: 'student',
+      isVerified: true,
+      academicDetails: { institution: 'Test Medical College' },
+    });
+
+    // Create dummy subjects & topics
+    const subBlood = await Subject.create({ name: 'Blood Subject', module: bloodModId });
+    sampleTopicBlood = await Topic.create({ name: 'Blood Topic', subject: subBlood._id });
+
+    const subFoundation = await Subject.create({ name: 'Foundation Subject', module: foundationModId });
+    sampleTopicFoundation = await Topic.create({ name: 'Foundation Topic', subject: subFoundation._id });
 
     const subY2 = await Subject.create({ name: 'Y2 Test Subject', module: nervousOneModId });
     sampleTopicY2 = await Topic.create({ name: 'Y2 Test Topic', subject: subY2._id });
+
+    const subY3 = await Subject.create({ name: 'Y3 Test Subject', module: foundationTwoModId });
+    sampleTopicY3 = await Topic.create({ name: 'Y3 Test Topic', subject: subY3._id });
 
     const subY4 = await Subject.create({ name: 'Y4 Test Subject', module: nervousTwoModId });
     sampleTopicY4 = await Topic.create({ name: 'Y4 Test Topic', subject: subY4._id });
   });
 
   after(async () => {
-    const userIds = [userYear1?._id, userYear2?._id, userYear4?._id].filter(Boolean);
+    const userIds = [userYear1?._id, userYear2?._id, userYear3?._id, userYear4?._id, userNoYear?._id].filter(Boolean);
     await User.deleteMany({ _id: { $in: userIds } });
     await UserPackage.deleteMany({ user: { $in: userIds } });
-    if (sampleTopicY1) {
-      await Topic.deleteOne({ _id: sampleTopicY1._id });
-      await Subject.deleteOne({ _id: sampleTopicY1.subject });
+
+    const topicsToClean = [sampleTopicBlood, sampleTopicFoundation, sampleTopicY2, sampleTopicY3, sampleTopicY4].filter(Boolean);
+    for (const t of topicsToClean) {
+      await Topic.deleteOne({ _id: t._id });
+      await Subject.deleteOne({ _id: t.subject });
     }
-    if (sampleTopicY2) {
-      await Topic.deleteOne({ _id: sampleTopicY2._id });
-      await Subject.deleteOne({ _id: sampleTopicY2.subject });
-    }
-    if (sampleTopicY4) {
-      await Topic.deleteOne({ _id: sampleTopicY4._id });
-      await Subject.deleteOne({ _id: sampleTopicY4.subject });
-    }
+
+    await mongoose.disconnect();
   });
 
   it('1. Free trial configuration specifies 7 days (168 hours) duration', () => {
@@ -106,28 +135,38 @@ describe('Free Trial System: Configuration, Academic Year Scoping & Access Contr
     assert.equal(FREE_TRIAL_DURATION_MS, 168 * 60 * 60 * 1000);
   });
 
-  it('2. Free trial module configuration includes all required module/year combinations', () => {
-    // Year 1: Blood Module & Foundation Module
+  it('2. Free trial module mapping: First Year is Blood Module ONLY, Year 2 is Nervous System I, Year 3 is Foundation Module II, Year 4 is Nervous System II & Psychiatry', () => {
+    // Year 1: Blood Module ONLY; Foundation Module MUST NOT be included
     const y1Mods = FREE_TRIAL_MODULES_BY_YEAR[1].map((m) => m.id);
-    assert.ok(y1Mods.includes(foundationModId), 'Year 1 must include Foundation Module');
-    assert.ok(y1Mods.includes(bloodModId), 'Year 1 must include Blood Module');
+    assert.equal(y1Mods.includes(foundationModId), false, 'First Year must NOT include Foundation Module');
+    assert.equal(y1Mods.includes(bloodModId), true, 'First Year must include Blood Module');
+    assert.equal(y1Mods.length, 1, 'First Year must have Blood Module ONLY');
 
-    // Year 2: Nervous System I & GIT & Hepatobiliary System
+    // Year 2: Nervous System I & preserved GIT
     const y2Mods = FREE_TRIAL_MODULES_BY_YEAR[2].map((m) => m.id);
     assert.ok(y2Mods.includes(nervousOneModId), 'Year 2 must include Nervous System I');
     assert.ok(y2Mods.includes(gitModId), 'Year 2 must preserve GIT & Hepatobiliary System');
+
+    // Year 3: Foundation Module II
+    const y3Mods = FREE_TRIAL_MODULES_BY_YEAR[3].map((m) => m.id);
+    assert.ok(y3Mods.includes(foundationTwoModId), 'Year 3 must include Foundation Module II');
 
     // Year 4: Nervous System II & Psychiatry
     const y4Mods = FREE_TRIAL_MODULES_BY_YEAR[4].map((m) => m.id);
     assert.ok(y4Mods.includes(nervousTwoModId), 'Year 4 must include Nervous System II & Psychiatry');
 
-    // Helper checks
-    assert.equal(isConfiguredTrialModule(1, foundationModId), true);
+    // Canonical eligible module helper
+    assert.equal(getEligibleTrialModuleForYear(1).name, 'Blood Module');
+    assert.equal(getEligibleTrialModuleForYear(2).name, 'Nervous System I');
+    assert.equal(getEligibleTrialModuleForYear(3).name, 'Foundation Module II');
+    assert.equal(getEligibleTrialModuleForYear(4).name, 'Nervous System II & Psychiatry');
+
+    // Configuration check helpers
     assert.equal(isConfiguredTrialModule(1, bloodModId), true);
+    assert.equal(isConfiguredTrialModule(1, foundationModId), false);
     assert.equal(isConfiguredTrialModule(2, nervousOneModId), true);
+    assert.equal(isConfiguredTrialModule(3, foundationTwoModId), true);
     assert.equal(isConfiguredTrialModule(4, nervousTwoModId), true);
-    assert.equal(isConfiguredTrialModule(1, nervousOneModId), false);
-    assert.equal(isConfiguredTrialModule(2, foundationModId), false);
   });
 
   it('3. Activating trial sets exactly 7 days (168 hours) from activation timestamp', async () => {
@@ -164,30 +203,29 @@ describe('Free Trial System: Configuration, Academic Year Scoping & Access Contr
     assert.equal(reloaded.expiresAt.toISOString(), originalExpiresAt, 'expiresAt timestamp must remain unchanged');
   });
 
-  it('5. Year 1 user can access Foundation Module and Blood Module, but not Year 2 or Year 4 modules', async () => {
-    // Eligible Year 1 modules
-    const canAccessFoundation = await canAccessModule(userYear1._id, foundationModId);
-    assert.equal(canAccessFoundation.allowed, true, 'Year 1 user must have access to Foundation Module');
-
+  it('5. First Year trial user gets access to Blood Module only (Foundation Module is NOT accessible)', async () => {
+    // Blood module is allowed
     const canAccessBlood = await canAccessModule(userYear1._id, bloodModId);
-    assert.equal(canAccessBlood.allowed, true, 'Year 1 user must have access to Blood Module');
+    assert.equal(canAccessBlood.allowed, true, 'Year 1 user must have trial access to Blood Module');
 
-    // Topic in Year 1 module
-    const canAccessY1Topic = await canAccessTopic(userYear1._id, sampleTopicY1._id);
-    assert.equal(canAccessY1Topic.allowed, true, 'Year 1 user must have complete access to topics in eligible module');
+    const canAccessBloodTopic = await canAccessTopic(userYear1._id, sampleTopicBlood._id);
+    assert.equal(canAccessBloodTopic.allowed, true, 'Year 1 user must have trial access to topic in Blood Module');
 
-    // Ineligible Year 2 & 4 modules
+    // Foundation module is BLOCKED under new trial mapping
+    const canAccessFoundation = await canAccessModule(userYear1._id, foundationModId);
+    assert.equal(canAccessFoundation.allowed, false, 'Year 1 trial user must NOT access Foundation Module');
+
+    const canAccessFoundationTopic = await canAccessTopic(userYear1._id, sampleTopicFoundation._id);
+    assert.equal(canAccessFoundationTopic.allowed, false, 'Year 1 trial user must NOT access Foundation Module topic');
+
+    // Year 2 & Year 4 modules are also blocked
     const canAccessNervous1 = await canAccessModule(userYear1._id, nervousOneModId);
     assert.equal(canAccessNervous1.allowed, false, 'Year 1 user must NOT access Year 2 Nervous System I');
-
-    const canAccessNervous2 = await canAccessModule(userYear1._id, nervousTwoModId);
-    assert.equal(canAccessNervous2.allowed, false, 'Year 1 user must NOT access Year 4 Nervous System II & Psychiatry');
   });
 
-  it('6. Year 2 user can access Nervous System I, but not Year 1 or Year 4 modules', async () => {
+  it('6. Second Year user can access Nervous System I and preserved modules, but not Year 1, 3, or 4 modules', async () => {
     await activateUserTrial(userYear2._id, 2);
 
-    // Eligible Year 2 modules
     const canAccessNervous1 = await canAccessModule(userYear2._id, nervousOneModId);
     assert.equal(canAccessNervous1.allowed, true, 'Year 2 user must have access to Nervous System I');
 
@@ -195,64 +233,114 @@ describe('Free Trial System: Configuration, Academic Year Scoping & Access Contr
     assert.equal(canAccessY2Topic.allowed, true, 'Year 2 user must have access to topics in Nervous System I');
 
     const canAccessGit = await canAccessModule(userYear2._id, gitModId);
-    assert.equal(canAccessGit.allowed, true, 'Year 2 user must preserve access to GIT module');
+    assert.equal(canAccessGit.allowed, true, 'Year 2 user preserves access to GIT module');
 
-    // Ineligible Year 1 & 4 modules
-    const canAccessFoundation = await canAccessModule(userYear2._id, foundationModId);
-    assert.equal(canAccessFoundation.allowed, false, 'Year 2 user must NOT access Year 1 Foundation Module');
-
+    // Other years blocked
     const canAccessBlood = await canAccessModule(userYear2._id, bloodModId);
     assert.equal(canAccessBlood.allowed, false, 'Year 2 user must NOT access Year 1 Blood Module');
 
-    const canAccessNervous2 = await canAccessModule(userYear2._id, nervousTwoModId);
-    assert.equal(canAccessNervous2.allowed, false, 'Year 2 user must NOT access Year 4 Nervous System II & Psychiatry');
+    const canAccessFoundationTwo = await canAccessModule(userYear2._id, foundationTwoModId);
+    assert.equal(canAccessFoundationTwo.allowed, false, 'Year 2 user must NOT access Year 3 Foundation Module II');
   });
 
-  it('7. Year 4 user can access Nervous System II & Psychiatry, but not Year 1 or Year 2 modules', async () => {
+  it('7. Third Year user can access Foundation Module II, but not other years modules', async () => {
+    await activateUserTrial(userYear3._id, 3);
+
+    const canAccessFoundationTwo = await canAccessModule(userYear3._id, foundationTwoModId);
+    assert.equal(canAccessFoundationTwo.allowed, true, 'Year 3 user must have access to Foundation Module II');
+
+    const canAccessY3Topic = await canAccessTopic(userYear3._id, sampleTopicY3._id);
+    assert.equal(canAccessY3Topic.allowed, true, 'Year 3 user must have access to topics in Foundation Module II');
+
+    // Other years blocked
+    const canAccessBlood = await canAccessModule(userYear3._id, bloodModId);
+    assert.equal(canAccessBlood.allowed, false, 'Year 3 user must NOT access Year 1 Blood Module');
+  });
+
+  it('8. Fourth Year user can access Nervous System II & Psychiatry, but not other years modules', async () => {
     await activateUserTrial(userYear4._id, 4);
 
-    // Eligible Year 4 module
     const canAccessNervous2 = await canAccessModule(userYear4._id, nervousTwoModId);
     assert.equal(canAccessNervous2.allowed, true, 'Year 4 user must have access to Nervous System II & Psychiatry');
 
     const canAccessY4Topic = await canAccessTopic(userYear4._id, sampleTopicY4._id);
     assert.equal(canAccessY4Topic.allowed, true, 'Year 4 user must have access to topics in Nervous System II & Psychiatry');
 
-    // Ineligible Year 1 & 2 modules
-    const canAccessFoundation = await canAccessModule(userYear4._id, foundationModId);
-    assert.equal(canAccessFoundation.allowed, false, 'Year 4 user must NOT access Year 1 Foundation Module');
-
-    const canAccessNervous1 = await canAccessModule(userYear4._id, nervousOneModId);
-    assert.equal(canAccessNervous1.allowed, false, 'Year 4 user must NOT access Year 2 Nervous System I');
+    // Other years blocked
+    const canAccessBlood = await canAccessModule(userYear4._id, bloodModId);
+    assert.equal(canAccessBlood.allowed, false, 'Year 4 user must NOT access Year 1 Blood Module');
   });
 
-  it('8. On trial expiration, trial-based access is revoked', async () => {
+  it('9. Existing user without academic year can select one without registering again and activate trial', async () => {
+    // Verify user initially has no academic year
+    assert.equal(userNoYear.academicDetails?.year, undefined);
+
+    // Update academic year in profile
+    userNoYear.academicDetails = { ...userNoYear.academicDetails, year: 2 };
+    await userNoYear.save();
+
+    const statusBefore = await getUserFreeTrialStatus(userNoYear._id);
+    assert.equal(statusBefore.academicYear, 2);
+    assert.equal(statusBefore.eligibleModule.name, 'Nervous System I');
+    assert.equal(statusBefore.canActivate, true);
+    assert.equal(statusBefore.trialStatus, 'not_started');
+
+    // Now activate trial
+    const actResult = await activateUserTrial(userNoYear._id, 2);
+    assert.equal(actResult.academicYear, 2);
+    assert.ok(actResult.trialPackages.length > 0);
+
+    const accessNervous = await canAccessModule(userNoYear._id, nervousOneModId);
+    assert.equal(accessNervous.allowed, true);
+  });
+
+  it('10. Academic-year updates DO NOT automatically grant a new trial or reset trial timestamps', async () => {
+    // userYear1 already has an active Year 1 trial
+    const upsBefore = await UserPackage.find({ user: userYear1._id }).lean();
+    assert.ok(upsBefore.length > 0);
+    const originalExpiry = upsBefore[0].expiresAt.getTime();
+
+    // User switches their academic year in profile to Year 2
+    userYear1.academicDetails.year = 2;
+    await userYear1.save();
+
+    // Re-check access: Since trial package was for Year 1, and user is now Year 2, Year 1 trial access is blocked!
+    const accessY1AfterChange = await canAccessModule(userYear1._id, bloodModId);
+    assert.equal(accessY1AfterChange.allowed, false, 'Changing year must NOT allow accessing old trial module');
+
+    // And they do NOT get automatic access to Year 2
+    const accessY2AfterChange = await canAccessModule(userYear1._id, nervousOneModId);
+    assert.equal(accessY2AfterChange.allowed, false, 'Changing year must NOT automatically grant Year 2 trial access');
+
+    // Attempting to activate Year 2 trial must NOT create a new trial
+    const attemptResult = await activateUserTrial(userYear1._id, 2);
+    assert.equal(attemptResult.alreadyActive, true, 'User already has an existing trial record; no new trial granted');
+
+    // Verify original timestamps were not modified or extended
+    const upsAfter = await UserPackage.find({ user: userYear1._id }).lean();
+    assert.equal(upsAfter[0].expiresAt.getTime(), originalExpiry);
+
+    // Revert userYear1 back to Year 1
+    userYear1.academicDetails.year = 1;
+    await userYear1.save();
+  });
+
+  it('11. On trial expiration, access is revoked; purchased packages remain intact across years', async () => {
     // Manually expire userYear1's trial UserPackages
     await UserPackage.updateMany(
       { user: userYear1._id },
       { $set: { expiresAt: new Date(Date.now() - 1000) } }
     );
 
-    const canAccessFoundation = await canAccessModule(userYear1._id, foundationModId);
-    assert.equal(canAccessFoundation.allowed, false, 'Expired trial must NOT grant access to Foundation Module');
-
     const canAccessBlood = await canAccessModule(userYear1._id, bloodModId);
     assert.equal(canAccessBlood.allowed, false, 'Expired trial must NOT grant access to Blood Module');
 
-    // Subsequent re-activation must not resurrect or extend expired trial
-    const reactivate = await activateUserTrial(userYear1._id, 1);
-    assert.equal(reactivate.trialPackages[0].created, false);
-    const stillExpired = await canAccessModule(userYear1._id, foundationModId);
-    assert.equal(stillExpired.allowed, false, 'Expired trial remains expired and cannot be reset');
-  });
-
-  it('9. Purchased or manually assigned packages preserve access even after trial expiration and across years', async () => {
-    // Create a regular paid package for Year 1 Foundation Module
+    // Create a regular paid package for Year 1 Blood Module
     const paidPkg = await Package.create({
-      name: 'Foundation Single Module Paid',
+      name: 'Blood Single Module Paid',
       type: 'single_module',
       year: 1,
-      moduleIds: [foundationModId],
+      moduleIds: [bloodModId],
       price: 1500,
     });
 
@@ -265,12 +353,14 @@ describe('Free Trial System: Configuration, Academic Year Scoping & Access Contr
       expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000), // 30 days active
     });
 
-    const accessAfterPurchase = await canAccessModule(userYear1._id, foundationModId);
+    const accessAfterPurchase = await canAccessModule(userYear1._id, bloodModId);
     assert.equal(accessAfterPurchase.allowed, true, 'Paid package must grant access even after trial has expired');
 
-    // Blood module (not in paid package) remains denied
-    const accessBlood = await canAccessModule(userYear1._id, bloodModId);
-    assert.equal(accessBlood.allowed, false, 'Unpurchased module remains blocked');
+    // Even if user changes year, purchased package remains accessible
+    userYear1.academicDetails.year = 3;
+    await userYear1.save();
+    const accessPaidAfterYearChange = await canAccessModule(userYear1._id, bloodModId);
+    assert.equal(accessPaidAfterYearChange.allowed, true, 'Purchased packages are never revoked by academic year changes');
 
     // Cleanup paid package
     await Package.deleteOne({ _id: paidPkg._id });

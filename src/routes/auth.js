@@ -3,7 +3,27 @@ import multer from 'multer';
 import { body, validationResult } from 'express-validator';
 import { auth } from '../middleware/auth.js';
 import { authApiLimiter } from '../middleware/publicRateLimit.js';
-import { register, login, me, createAdmin, verifyOtp, updateProfile, updateProfilePicture, logout, forgotPassword, resetPassword, pingStreak, verifyLogin2FA, removeTrustedDevice, deleteAccount, testEmail, refreshToken, activateFreeTrial } from '../controllers/authController.js';
+import {
+  register,
+  login,
+  me,
+  createAdmin,
+  verifyOtp,
+  updateProfile,
+  updateProfilePicture,
+  logout,
+  forgotPassword,
+  resetPassword,
+  pingStreak,
+  verifyLogin2FA,
+  removeTrustedDevice,
+  deleteAccount,
+  testEmail,
+  refreshToken,
+  activateFreeTrial,
+  getFreeTrialStatus,
+} from '../controllers/authController.js';
+import { parseAcademicYear } from '../config/freeTrial.js';
 
 const router = Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 2 * 1024 * 1024 } });
@@ -23,6 +43,13 @@ router.post(
     body('name').trim().notEmpty().withMessage('Name is required'),
     body('email').isEmail().normalizeEmail().withMessage('Valid email required'),
     body('password').isLength({ min: 6 }).withMessage('Password must be at least 6 characters'),
+    body('academicYear').custom((val, { req }) => {
+      const parsed = parseAcademicYear(val ?? req.body?.year ?? req.body?.academicDetails?.year);
+      if (!parsed || parsed < 1 || parsed > 5) {
+        throw new Error('A valid academic year (First Year to Fifth Year) is required');
+      }
+      return true;
+    }),
   ],
   validate,
   register
@@ -36,6 +63,13 @@ router.post(
     body('otp').trim().notEmpty().withMessage('OTP is required'),
     body('name').trim().notEmpty().withMessage('Name is required'),
     body('password').isLength({ min: 6 }).withMessage('Password must be at least 6 characters'),
+    body('academicYear').custom((val, { req }) => {
+      const parsed = parseAcademicYear(val ?? req.body?.year ?? req.body?.academicDetails?.year);
+      if (!parsed || parsed < 1 || parsed > 5) {
+        throw new Error('A valid academic year (First Year to Fifth Year) is required');
+      }
+      return true;
+    }),
   ],
   validate,
   verifyOtp
@@ -68,6 +102,7 @@ router.post('/refresh', authApiLimiter, refreshToken);
 router.get('/me', auth, me);
 router.post('/streak/ping', auth, pingStreak);
 router.post('/free-trial/activate', auth, activateFreeTrial);
+router.get('/free-trial/status', auth, getFreeTrialStatus);
 router.patch('/profile', auth, updateProfile);
 router.patch(
   '/profile-picture',

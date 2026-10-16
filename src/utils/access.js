@@ -185,7 +185,9 @@ export async function canAccessTopicWithFreeTrial(user, topicId) {
     if (Array.isArray(pkg.moduleIds)) {
       for (const m of pkg.moduleIds) {
         const id = (m && (m._id || m)) || null;
-        if (id) moduleIds.push(id);
+        if (id && isConfiguredTrialModule(userYearNum || pkgYearNum, id)) {
+          moduleIds.push(id);
+        }
       }
     }
   }
@@ -252,13 +254,14 @@ export async function canAccessModule(userId, moduleId, moduleDocParam = null) {
         continue;
       }
 
-      // Check if this module is in the trial package or is a canonical trial module for this academic year
-      const isCanonicalTrial = isConfiguredTrialModule(pkgYearNum || moduleYearNum, modIdStr);
-      if (hasModuleInPkg || isCanonicalTrial) {
+      // Must be a canonical/configured free-trial module for this academic year
+      const effectiveYear = userYearNum || pkgYearNum || moduleYearNum;
+      const isCanonicalTrial = isConfiguredTrialModule(effectiveYear, modIdStr);
+      if (isCanonicalTrial && (hasModuleInPkg || isCanonicalTrial)) {
         return { allowed: true, freeTrial: true };
       }
 
-      // Free trial packages never grant access to unassigned / non-trial modules
+      // Free trial packages never grant access to unassigned or non-trial modules
       continue;
     }
 

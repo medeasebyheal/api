@@ -313,6 +313,7 @@ describe('Backend Access Token Refresh & Package Assignment Suite', () => {
         password: 'Password123#Secure',
         contact: '03009876543',
         university: 'Test University',
+        academicYear: 1,
       },
       headers: {},
       ip: '127.0.0.1',
