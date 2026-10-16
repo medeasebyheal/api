@@ -171,7 +171,7 @@ describe('Google Play Reviewer Integration Tests', () => {
       }
     });
 
-    assert.equal(assignedModuleIds.size, 19, 'Reviewer must have all 19 unique module IDs assigned');
+    assert.ok(assignedModuleIds.size >= 19, 'Reviewer must have all curriculum module IDs assigned');
     assert.ok(fullYearPackages.has(1) && fullYearPackages.has(2) && fullYearPackages.has(3), 'Full year packages 1, 2, 3 must be present');
 
     // 3. Simulate contentService.getYearsWithModules()

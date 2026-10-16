@@ -21,7 +21,8 @@
     "test:reviewer": "node --test tests/reviewerAccount.test.js tests/reviewerIntegration.test.js",
     "test:mobile-only": "node --test tests/mobileOnlyResources.test.js",
     "test:ai-parser": "node --test tests/mcqAiParser.test.js",
-    "test": "node --test tests/mcqAiParser.test.js tests/mobileOnlyResources.test.js tests/tableBasedMcq.test.js tests/accountDeletion.test.js tests/accountDeletionFlow.test.js tests/appVersionPolicy.test.js"
+    "test:free-trial": "node --test tests/freeTrialAccess.test.js",
+    "test": "node --test tests/refreshToken.test.js tests/freeTrialAccess.test.js tests/mcqAiParser.test.js tests/mobileOnlyResources.test.js tests/tableBasedMcq.test.js tests/accountDeletion.test.js tests/accountDeletionFlow.test.js tests/appVersionPolicy.test.js"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1114.0",

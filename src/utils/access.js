@@ -7,8 +7,13 @@ import { Module } from '../models/Module.js';
 import { Year } from '../models/Year.js';
 import { Plan } from '../models/Plan.js';
 import { Package } from '../models/Package.js';
+import { parseAcademicYear, isFreeTrialPackage, isConfiguredTrialModule } from '../config/freeTrial.js';
 
-const isDev = process.env.NODE_ENV === 'development';
+export const isDev = () => Boolean(
+  process.env.NODE_ENV === 'development' &&
+  process.env.NODE_ENV !== 'test' &&
+  process.env.ENFORCE_ACCESS !== 'true'
+);
 
 export const getReviewerEmail = () => (process.env.REVIEWER_EMAIL || 'playreview@medeasebyheal.com').toLowerCase().trim();
 
@@ -112,7 +117,7 @@ export async function getModuleYearNumber(moduleDoc) {
 }
 
 export async function canAccessTopic(userId, topicId, topicDoc = null) {
-  if (isDev) return { allowed: true };
+  if (isDev()) return { allowed: true };
   if (await isReviewerUser(userId)) return { allowed: true };
   const topic = topicDoc || await Topic.findById(topicId).populate({ path: 'subject', populate: { path: 'module' } }).lean();
   if (!topic) return { allowed: false, reason: 'Topic not found' };
@@ -122,7 +127,7 @@ export async function canAccessTopic(userId, topicId, topicDoc = null) {
 }
 
 export async function canAccessTopicWithFreeTrial(user, topicId) {
-  if (isDev) return { allowed: true, freeTrial: true };
+  if (isDev()) return { allowed: true, freeTrial: true };
   if (await isReviewerUser(user)) return { allowed: true, freeTrial: false };
   // If user already used freeTrial earlier (legacy flag), allow only that topic
   if (user.freeTrialUsed) {
@@ -167,15 +172,21 @@ export async function canAccessTopicWithFreeTrial(user, topicId) {
     return { allowed: false, reason: 'No active free trial' };
   }
 
-  // Build the list of modules from all free-trial packages, then allow the first
-  // topic of every subject within those modules.
+  // Build the list of modules from all free-trial packages matching the user's academic year,
+  // then allow the first topic of every subject within those modules.
+  const userYearNum = parseAcademicYear(user?.academicDetails?.year);
   const moduleIds = [];
   for (const up of trialUserPackages) {
     const pkg = up.package;
-    if (!pkg || !Array.isArray(pkg.moduleIds)) continue;
-    for (const m of pkg.moduleIds) {
-      const id = (m && (m._id || m)) || null;
-      if (id) moduleIds.push(id);
+    if (!pkg) continue;
+    const pkgYearNum = parseAcademicYear(pkg.year);
+    if (userYearNum != null && pkgYearNum != null && userYearNum !== pkgYearNum) continue;
+
+    if (Array.isArray(pkg.moduleIds)) {
+      for (const m of pkg.moduleIds) {
+        const id = (m && (m._id || m)) || null;
+        if (id) moduleIds.push(id);
+      }
     }
   }
 
@@ -187,7 +198,7 @@ export async function canAccessTopicWithFreeTrial(user, topicId) {
 }
 
 export async function canAccessModule(userId, moduleId, moduleDocParam = null) {
-  if (isDev) return { allowed: true };
+  if (isDev()) return { allowed: true };
   if (await isReviewerUser(userId)) return { allowed: true };
 
   const modIdStr = (moduleId?._id || moduleId)?.toString();
@@ -219,15 +230,41 @@ export async function canAccessModule(userId, moduleId, moduleDocParam = null) {
     .lean()
     .catch(() => []);
 
+  let userDoc = null;
+  let userYearNum = null;
+
   for (const up of userPackages) {
     const pkg = up.package;
     if (!pkg) continue;
 
+    const isTrialPkg = isFreeTrialPackage(pkg);
+    const hasModuleInPkg = Array.isArray(pkg.moduleIds) && pkg.moduleIds.some((m) => (m?._id || m)?.toString() === modIdStr);
+
+    if (isTrialPkg) {
+      if (userDoc === null) {
+        userDoc = await User.findById(userId).select('academicDetails').lean().catch(() => null);
+        userYearNum = parseAcademicYear(userDoc?.academicDetails?.year);
+      }
+
+      const pkgYearNum = parseAcademicYear(pkg.year);
+      // Strictly restrict trial packages to the student's academic year
+      if (userYearNum != null && pkgYearNum != null && userYearNum !== pkgYearNum) {
+        continue;
+      }
+
+      // Check if this module is in the trial package or is a canonical trial module for this academic year
+      const isCanonicalTrial = isConfiguredTrialModule(pkgYearNum || moduleYearNum, modIdStr);
+      if (hasModuleInPkg || isCanonicalTrial) {
+        return { allowed: true, freeTrial: true };
+      }
+
+      // Free trial packages never grant access to unassigned / non-trial modules
+      continue;
+    }
+
     const name = (pkg.name || '').toString();
     const planKey = pkg.planKey || '';
     const ptype = (pkg.type || '').toString();
-    const isTrialPkg = /free[-\s]?trial/i.test(name) || /free/i.test(ptype) || String(planKey) === 'free-trial';
-    if (isTrialPkg) continue;
 
     const isMasterProffPkg =
       ptype === 'master_proff' ||
@@ -239,8 +276,6 @@ export async function canAccessModule(userId, moduleId, moduleDocParam = null) {
       ptype === 'dow_kmu_full_year' ||
       ptype === 'year_full-free' ||
       ptype === 'dow_kmu_full_year-free';
-
-    const hasModuleInPkg = Array.isArray(pkg.moduleIds) && pkg.moduleIds.some((m) => (m?._id || m)?.toString() === modIdStr);
 
     // If this module is explicitly assigned to the student's active package, allow access
     if (hasModuleInPkg) return { allowed: true };
@@ -275,7 +310,7 @@ export async function canAccessModule(userId, moduleId, moduleDocParam = null) {
 }
 
 export async function canAccessProff(userId) {
-  if (isDev) return { allowed: true };
+  if (isDev()) return { allowed: true };
   if (await isReviewerUser(userId)) return { allowed: true };
   const user = await User.findById(userId).populate({ path: 'activePlanId' }).lean();
   const plan = user?.activePlanId;

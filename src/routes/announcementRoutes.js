@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { auth, requireRole } from '../middleware/auth.js';
+import { auth, optionalAuth, requireRole } from '../middleware/auth.js';
 import {
   listAnnouncementsAdmin,
   createAnnouncementAdmin,
@@ -16,9 +16,9 @@ import {
 
 const router = Router();
 
-// Student-facing endpoints (requires user authentication)
-router.get('/active-popup', auth, getActivePopupStudent);
-router.get('/active-marquee', auth, getActiveMarqueeStudent);
+// Student-facing endpoints (optional auth so background requests never fail critical authentication)
+router.get('/active-popup', optionalAuth, getActivePopupStudent);
+router.get('/active-marquee', optionalAuth, getActiveMarqueeStudent);
 
 // Admin-facing endpoints (requires admin role)
 router.get('/admin/announcements', auth, requireRole('admin'), listAnnouncementsAdmin);

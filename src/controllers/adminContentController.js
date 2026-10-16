@@ -27,6 +27,7 @@ import { GeminiUsageLog } from '../models/GeminiUsageLog.js';
 import { extractGoogleDriveFileId } from '../utils/driveUtils.js';
 import { normalizeMcqOption } from '../utils/mcqUtils.js';
 import { isTableBasedQuestion, validateAndNormalizeTableQuestion } from '../utils/tableQuestionValidator.js';
+import { FREE_TRIAL_DURATION_MS } from '../config/freeTrial.js';
 import mongoose from 'mongoose';
 
 // Programs (with years and modules count)
@@ -2102,17 +2103,16 @@ export const activateFreeTrialForAllUsers = async (req, res, next) => {
       .select('_id email')
       .lean();
     let created = 0;
-    const expiresAt = new Date(Date.now() + 15 * 24 * 60 * 60 * 1000);
+    const expiresAt = new Date(Date.now() + FREE_TRIAL_DURATION_MS);
 
     for (const su of students) {
       for (const pkg of freePkgs) {
         // eslint-disable-next-line no-await-in-loop
-        const alreadyActive = await UserPackage.exists({
+        const alreadyExists = await UserPackage.exists({
           user: su._id,
           package: pkg._id,
-          status: 'active',
         });
-        if (alreadyActive) continue;
+        if (alreadyExists) continue;
 
         // eslint-disable-next-line no-await-in-loop
         await UserPackage.create({

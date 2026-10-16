@@ -21,6 +21,7 @@ import { Payment } from '../models/Payment.js';
 import { TopicAttempt } from '../models/TopicAttempt.js';
 import { sendPasswordResetEmail } from '../utils/email.js';
 import { getReviewerEmail } from '../utils/access.js';
+import { activateUserTrial } from '../config/freeTrial.js';
 
 const signToken = (userId, sid) =>
   jwt.sign(sid ? { userId, sid } : { userId }, process.env.JWT_SECRET, { expiresIn: process.env.JWT_EXPIRES_IN || '7d' });
@@ -70,7 +71,7 @@ export const register = async (req, res, next) => {
 
 export const verifyOtp = async (req, res, next) => {
   try {
-    const { email, otp, name, password, contact, university, college } = req.body;
+    const { email, otp, name, password, contact, university, college, academicDetails } = req.body;
     if (!email || !otp) {
       return res.status(400).json({ message: 'Email and verification code are required' });
     }
@@ -88,7 +89,17 @@ export const verifyOtp = async (req, res, next) => {
       return res.status(400).json({ message: 'Verification code has expired' });
     }
 
-    const user = await User.create({ name, email, password, contact: contact || '', university, college, role: 'student', isVerified: true });
+    const user = await User.create({
+      name,
+      email,
+      password,
+      contact: contact || '',
+      university,
+      college,
+      academicDetails: academicDetails || {},
+      role: 'student',
+      isVerified: true,
+    });
     await OtpVerification.deleteOne({ _id: record._id });
 
     // Try to assign free-trial packages.
@@ -99,29 +110,7 @@ export const verifyOtp = async (req, res, next) => {
     }
 
     try {
-      const freePkgQuery = [];
-      if (freeTrialPlan) {
-        freePkgQuery.push({ plan: freeTrialPlan._id });
-      }
-      freePkgQuery.push(
-        { planKey: 'free-trial' },
-        { name: /free[-\s]?trial/i },
-        { type: /-free$/i }
-      );
-
-      const freePkgs = await Package.find({ $or: freePkgQuery }).lean().catch(() => []);
-
-      if (freePkgs && freePkgs.length > 0) {
-        const expiresAt = new Date(Date.now() + 15 * 24 * 60 * 60 * 1000);
-        const userPkgDocs = freePkgs.map((pkg) => ({
-          user: user._id,
-          package: pkg._id,
-          status: 'active',
-          approvedAt: new Date(),
-          expiresAt,
-        }));
-        await UserPackage.insertMany(userPkgDocs);
-      }
+      await activateUserTrial(user._id, user.academicDetails?.year);
     } catch (err) {
       // do not block registration on failures here
     }
@@ -135,11 +124,16 @@ export const verifyOtp = async (req, res, next) => {
       ip: req.ip,
     });
     const token = signToken(user._id, session._id);
-    const u = await User.findById(user._id).select('-password');
+    const [u, packages] = await Promise.all([
+      User.findById(user._id).select('-password').lean(),
+      UserPackage.find({ user: user._id, status: 'active' }).populate('package').lean(),
+    ]);
+
+    const cleanPackages = (packages || []).filter((up) => up && up.package);
 
     res.status(201).json({
       token,
-      user: u,
+      user: { ...u, packages: cleanPackages },
       expiresIn: process.env.JWT_EXPIRES_IN || '7d',
     });
   } catch (err) {
@@ -306,6 +300,72 @@ export const verifyLogin2FA = async (req, res, next) => {
   }
 };
 
+export const refreshToken = async (req, res, next) => {
+  try {
+    const authHeader = req.headers.authorization;
+    const token = (authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : null) || req.body?.token;
+
+    if (!token) {
+      return res.status(401).json({ message: 'Token required for refresh' });
+    }
+
+    let decoded;
+    try {
+      decoded = jwt.verify(token, process.env.JWT_SECRET, { ignoreExpiration: true });
+    } catch (jwtErr) {
+      return res.status(401).json({ message: 'Invalid token' });
+    }
+
+    if (!decoded.sid || !decoded.userId) {
+      return res.status(401).json({ message: 'Session identifier missing' });
+    }
+
+    const [user, session] = await Promise.all([
+      User.findById(decoded.userId).select('-password').lean(),
+      Session.findById(decoded.sid).lean().catch(() => null),
+    ]);
+
+    if (!user) {
+      return res.status(401).json({ message: 'User not found' });
+    }
+    if (user.isBlocked) {
+      return res.status(401).json({ message: 'Account blocked' });
+    }
+    if (!session || !session.valid || String(session.user) !== String(decoded.userId)) {
+      return res.status(401).json({ message: 'Session invalid or revoked' });
+    }
+
+    // Enforce maximum session lifetime (30 days)
+    const MAX_SESSION_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
+    if (session.createdAt && Date.now() - new Date(session.createdAt).getTime() > MAX_SESSION_LIFETIME_MS) {
+      await Session.updateOne({ _id: session._id }, { valid: false }).catch(() => {});
+      return res.status(401).json({ message: 'Session expired. Please log in again.' });
+    }
+
+    // Touch lastSeen throttled
+    Session.updateOne({ _id: session._id }, { lastSeen: new Date() }).catch(() => {});
+
+    // Fetch user's active packages
+    const packages = await UserPackage.find({ user: user._id, status: 'active' })
+      .populate('package')
+      .lean();
+
+    const cleanPackages = (packages || []).filter((up) => up && up.package);
+
+    const newToken = signToken(user._id, session._id);
+    const uObj = user.toObject ? user.toObject() : user;
+    delete uObj.password;
+
+    res.json({
+      token: newToken,
+      user: { ...uObj, packages: cleanPackages },
+      expiresIn: process.env.JWT_EXPIRES_IN || '7d',
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
 export const logout = async (req, res, next) => {
   try {
     const sid = req.session?._id || (req.user && req.user.currentSid);
@@ -370,7 +430,8 @@ export const me = async (req, res, next) => {
     const packages = await UserPackage.find({ user: req.user._id, status: 'active' })
       .populate('package')
       .lean();
-    const userObj = { ...(req.user.toObject ? req.user.toObject() : req.user), packages };
+    const cleanPackages = (packages || []).filter((up) => up && up.package);
+    const userObj = { ...(req.user.toObject ? req.user.toObject() : req.user), packages: cleanPackages };
     // Always return fresh user data for /me to avoid 304 Not Modified for critical endpoints
     // and prevent stale cached responses in clients.
     res.setHeader('Cache-Control', 'no-store, max-age=0');
@@ -439,8 +500,35 @@ export const updateProfile = async (req, res, next) => {
       { new: true, runValidators: true }
     ).select('-password');
     if (!user) return res.status(404).json({ message: 'User not found' });
+
+    if (academicDetails?.year) {
+      try {
+        await activateUserTrial(user._id, academicDetails.year);
+      } catch (err) {
+        // Do not fail profile update if trial assignment fails
+      }
+    }
+
     const packages = await UserPackage.find({ user: user._id, status: 'active' }).populate('package').lean();
     res.json({ user: { ...user.toObject(), packages } });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const activateFreeTrial = async (req, res, next) => {
+  try {
+    const userId = req.user._id;
+    const requestedYear = req.body?.year || req.user?.academicDetails?.year;
+    const result = await activateUserTrial(userId, requestedYear);
+
+    const packages = await UserPackage.find({ user: userId, status: 'active' }).populate('package').lean();
+    res.json({
+      message: 'Free trial processed',
+      academicYear: result.academicYear,
+      trialPackages: result.trialPackages,
+      packages,
+    });
   } catch (err) {
     next(err);
   }

@@ -8,6 +8,7 @@ import { User } from '../models/User.js';
 import mongoose from 'mongoose';
 import { canAccessModule, canAccessTopic, isReviewerUser } from '../utils/access.js';
 import { normalizeMcq } from '../utils/mcqUtils.js';
+import { parseAcademicYear, isFreeTrialPackage } from '../config/freeTrial.js';
 
 // Fisher-Yates array shuffle
 function shuffleArray(array) {
@@ -47,16 +48,28 @@ export const getAccessibleTopics = async (req, res, next) => {
         }
       }
 
+      const userDoc = await User.findById(userId).select('academicDetails').lean();
+      const userYearNum = parseAcademicYear(userDoc?.academicDetails?.year);
+      const now = new Date();
+
       // Fetch active user packages in 1 query
-      const userPackages = await UserPackage.find({ user: userId, status: 'active' }).populate('package').lean();
+      const userPackages = await UserPackage.find({
+        user: userId,
+        status: 'active',
+        $or: [{ expiresAt: { $gt: now } }, { expiresAt: { $exists: false } }, { expiresAt: null }],
+      }).populate('package').lean();
+
       for (const up of userPackages) {
         const pkg = up.package;
         if (!pkg) continue;
-        const name = (pkg.name || '').toString();
-        const planKey = pkg.planKey || '';
-        const ptype = (pkg.type || '').toString();
-        const isTrialPkg = /free[-\s]?trial/i.test(name) || /free/i.test(ptype) || String(planKey) === 'free-trial';
-        if (isTrialPkg) continue;
+
+        const isTrialPkg = isFreeTrialPackage(pkg);
+        if (isTrialPkg) {
+          const pkgYearNum = parseAcademicYear(pkg.year);
+          if (userYearNum != null && pkgYearNum != null && userYearNum !== pkgYearNum) {
+            continue;
+          }
+        }
 
         if (pkg.moduleIds?.length) {
           pkg.moduleIds.forEach((m) => accessibleModuleSet.add(String(m._id || m)));
@@ -178,15 +191,27 @@ export const generateCustomTest = async (req, res, next) => {
           plan.moduleIds.forEach((m) => accessibleModuleSet.add(String(m._id || m)));
         }
       }
-      const userPackages = await UserPackage.find({ user: userId, status: 'active' }).populate('package').lean();
+      const userDoc = await User.findById(userId).select('academicDetails').lean();
+      const userYearNum = parseAcademicYear(userDoc?.academicDetails?.year);
+      const now = new Date();
+
+      const userPackages = await UserPackage.find({
+        user: userId,
+        status: 'active',
+        $or: [{ expiresAt: { $gt: now } }, { expiresAt: { $exists: false } }, { expiresAt: null }],
+      }).populate('package').lean();
+
       for (const up of userPackages) {
         const pkg = up.package;
         if (!pkg) continue;
-        const name = (pkg.name || '').toString();
-        const planKey = pkg.planKey || '';
-        const ptype = (pkg.type || '').toString();
-        const isTrialPkg = /free[-\s]?trial/i.test(name) || /free/i.test(ptype) || String(planKey) === 'free-trial';
-        if (isTrialPkg) continue;
+
+        const isTrialPkg = isFreeTrialPackage(pkg);
+        if (isTrialPkg) {
+          const pkgYearNum = parseAcademicYear(pkg.year);
+          if (userYearNum != null && pkgYearNum != null && userYearNum !== pkgYearNum) {
+            continue;
+          }
+        }
 
         if (pkg.moduleIds?.length) {
           pkg.moduleIds.forEach((m) => accessibleModuleSet.add(String(m._id || m)));

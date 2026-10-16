@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import jwt from 'jsonwebtoken';
-import { auth } from '../middleware/auth.js';
+import { auth, optionalAuth } from '../middleware/auth.js';
 import { publicApiLimiter } from '../middleware/publicRateLimit.js';
 import { User } from '../models/User.js';
 import {
@@ -30,17 +30,7 @@ const router = Router();
 
 router.use(publicApiLimiter);
 
-async function optionalAuth(req, res, next) {
-  const authHeader = req.headers.authorization;
-  const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : null;
-  if (!token) return next();
-  try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    const user = await User.findById(decoded.userId).select('-password');
-    if (user) req.user = user;
-  } catch (_) { }
-  next();
-}
+
 
 router.get('/proff', listProff);
 router.get('/years', listYears);

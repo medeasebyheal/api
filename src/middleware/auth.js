@@ -50,6 +50,23 @@ export const auth = async (req, res, next) => {
   }
 };
 
+export const optionalAuth = async (req, res, next) => {
+  try {
+    const authHeader = req.headers.authorization;
+    const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : null;
+    if (!token) return next();
+    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    if (!decoded.userId) return next();
+    const user = await User.findById(decoded.userId).select('-password').lean();
+    if (user && !user.isBlocked) {
+      req.user = user;
+    }
+  } catch (_) {
+    // Ignore invalid/expired token on optional auth endpoints
+  }
+  next();
+};
+
 export const requireRole = (...roles) => (req, res, next) => {
   if (!req.user) return res.status(401).json({ message: 'Authentication required' });
   const role = req.user.role;

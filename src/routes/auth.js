@@ -3,7 +3,7 @@ import multer from 'multer';
 import { body, validationResult } from 'express-validator';
 import { auth } from '../middleware/auth.js';
 import { authApiLimiter } from '../middleware/publicRateLimit.js';
-import { register, login, me, createAdmin, verifyOtp, updateProfile, updateProfilePicture, logout, forgotPassword, resetPassword, pingStreak, verifyLogin2FA, removeTrustedDevice, deleteAccount, testEmail } from '../controllers/authController.js';
+import { register, login, me, createAdmin, verifyOtp, updateProfile, updateProfilePicture, logout, forgotPassword, resetPassword, pingStreak, verifyLogin2FA, removeTrustedDevice, deleteAccount, testEmail, refreshToken, activateFreeTrial } from '../controllers/authController.js';
 
 const router = Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 2 * 1024 * 1024 } });
@@ -64,8 +64,10 @@ router.post(
   verifyLogin2FA
 );
 
+router.post('/refresh', authApiLimiter, refreshToken);
 router.get('/me', auth, me);
 router.post('/streak/ping', auth, pingStreak);
+router.post('/free-trial/activate', auth, activateFreeTrial);
 router.patch('/profile', auth, updateProfile);
 router.patch(
   '/profile-picture',
