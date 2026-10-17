@@ -44,6 +44,7 @@ describe('Free Trial Complete Module Access: OSPEs, Multi-Topic, Resources & Sec
   let ospeUnrelated;
   let mcqA1;
   let mcqA2;
+  let paidPkg;
 
   before(async () => {
     process.env.ENFORCE_ACCESS = 'true';
@@ -248,10 +249,10 @@ describe('Free Trial Complete Module Access: OSPEs, Multi-Topic, Resources & Sec
       isVerified: true,
       academicDetails: { year: 4 },
     });
-    const paidPkg = await Package.create({
+    paidPkg = await Package.create({
       name: 'Fourth Year Full Curriculum Paid',
       year: 4,
-      type: 'regular',
+      type: 'year_full',
       moduleIds: [new mongoose.Types.ObjectId(y4ModuleId)],
       price: 15000,
     });
@@ -259,6 +260,7 @@ describe('Free Trial Complete Module Access: OSPEs, Multi-Topic, Resources & Sec
       user: testUserPaid._id,
       package: paidPkg._id,
       status: 'active',
+      approvedAt: new Date(),
       expiresAt: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000),
     });
 
@@ -278,6 +280,7 @@ describe('Free Trial Complete Module Access: OSPEs, Multi-Topic, Resources & Sec
     const userIds = [testUserY4?._id, testUserExpired?._id, testUserPaid?._id, testUserUnrelated?._id].filter(Boolean);
     await User.deleteMany({ _id: { $in: userIds } });
     await UserPackage.deleteMany({ user: { $in: userIds } });
+    if (paidPkg?._id) await Package.deleteOne({ _id: paidPkg._id });
     await Subject.deleteMany({ _id: { $in: [subjectA?._id, subjectB?._id] } });
     await Topic.deleteMany({ _id: { $in: [topicA1?._id, topicA2?._id, topicB1?._id, topicUnrelated?._id] } });
     await Ospe.deleteMany({ _id: { $in: [ospeModuleLevel?._id, ospeSubjectLevel?._id, ospeTopicLevel?._id, ospeUnrelated?._id] } });
@@ -381,5 +384,33 @@ describe('Free Trial Complete Module Access: OSPEs, Multi-Topic, Resources & Sec
 
     const nullOspe = await canAccessOspeResource(null, ospeModuleLevel);
     assert.strictEqual(nullOspe.allowed, false, 'Null user must be denied OSPE access');
+  });
+
+  it('10. Academic-year profile change does NOT invalidate existing active trial entitlement', async () => {
+    // User updates their profile academic year from 4 to 3
+    await User.findByIdAndUpdate(testUserY4._id, { 'academicDetails.year': 3 });
+
+    // Resource authorization to Fourth Year trial module topics must remain intact for active 7-day trial
+    const topicAccess = await canAccessTopic(testUserY4._id, topicA2._id);
+    assert.strictEqual(topicAccess.allowed, true, 'Active trial entitlement must authorize topic access even if profile year changes');
+
+    // And changing academic year must NOT grant trial access to new year's modules (e.g. Year 3 Foundation Module II)
+    const y3ModAccess = await canAccessModule(testUserY4._id, '69a9d7bdfede1e2d0a88d57d');
+    assert.strictEqual(y3ModAccess.allowed, false, 'Changing academic year must NOT grant access to other years trial modules');
+
+    // Restore user academic year to 4
+    await User.findByIdAndUpdate(testUserY4._id, { 'academicDetails.year': 4 });
+  });
+
+  it('11. Fourth Year trial user has access to MCQs on multiple topics in the trial module', async () => {
+    const mcqs1 = await Mcq.find({ topic: topicA1._id }).lean();
+    const mcqs2 = await Mcq.find({ topic: topicA2._id }).lean();
+    assert.strictEqual(mcqs1.length > 0, true, 'Topic 1 MCQs exist');
+    assert.strictEqual(mcqs2.length > 0, true, 'Topic 2 MCQs exist');
+
+    const top1Trial = await canAccessTopicWithFreeTrial(testUserY4, topicA1._id);
+    const top2Trial = await canAccessTopicWithFreeTrial(testUserY4, topicA2._id);
+    assert.strictEqual(top1Trial.allowed, true, 'Topic 1 trial access allowed');
+    assert.strictEqual(top2Trial.allowed, true, 'Topic 2 trial access allowed');
   });
 });

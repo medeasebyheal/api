@@ -304,9 +304,9 @@ describe('Free Trial System: Academic Year Scoping, Mappings & Access Control', 
     userYear1.academicDetails.year = 2;
     await userYear1.save();
 
-    // Re-check access: Since trial package was for Year 1, and user is now Year 2, Year 1 trial access is blocked!
+    // Re-check access: Existing active entitlement for Year 1 remains valid based on entitlement record
     const accessY1AfterChange = await canAccessModule(userYear1._id, bloodModId);
-    assert.equal(accessY1AfterChange.allowed, false, 'Changing year must NOT allow accessing old trial module');
+    assert.equal(accessY1AfterChange.allowed, true, 'Existing active trial entitlement remains valid despite profile year update');
 
     // And they do NOT get automatic access to Year 2
     const accessY2AfterChange = await canAccessModule(userYear1._id, nervousOneModId);

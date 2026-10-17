@@ -97,21 +97,33 @@ export async function getModuleYearNumber(moduleDoc) {
   if (!moduleDoc) return null;
   const yearObj = moduleDoc.year;
   if (!yearObj) return null;
-  if (typeof yearObj === 'object') {
+
+  if (typeof yearObj === 'number') return yearObj;
+
+  if (typeof yearObj === 'object' && yearObj !== null) {
     if (typeof yearObj.order === 'number') return yearObj.order;
     if (yearObj.name) {
-      const match = yearObj.name.match(/\d+/);
+      const match = String(yearObj.name).match(/\d+/);
       if (match) return parseInt(match[0], 10);
-      const lower = yearObj.name.toLowerCase();
+      const lower = String(yearObj.name).toLowerCase();
       if (lower.includes('first') || lower.includes('1st')) return 1;
       if (lower.includes('second') || lower.includes('2nd')) return 2;
       if (lower.includes('third') || lower.includes('3rd')) return 3;
       if (lower.includes('fourth') || lower.includes('4th')) return 4;
       if (lower.includes('fifth') || lower.includes('final') || lower.includes('5th')) return 5;
     }
-  } else if (mongoose.Types.ObjectId.isValid(yearObj)) {
-    const yDoc = await Year.findById(yearObj).lean().catch(() => null);
-    if (yDoc) return getModuleYearNumber({ year: yDoc });
+    const idStr = (yearObj._id || yearObj).toString();
+    if (mongoose.Types.ObjectId.isValid(idStr) && idStr.length === 24) {
+      const yDoc = await Year.findById(idStr).lean().catch(() => null);
+      if (yDoc) return getModuleYearNumber({ year: yDoc });
+    }
+  } else if (typeof yearObj === 'string') {
+    if (mongoose.Types.ObjectId.isValid(yearObj)) {
+      const yDoc = await Year.findById(yearObj).lean().catch(() => null);
+      if (yDoc) return getModuleYearNumber({ year: yDoc });
+    }
+    const match = yearObj.match(/\d+/);
+    if (match) return parseInt(match[0], 10);
   }
   return null;
 }
@@ -119,13 +131,24 @@ export async function getModuleYearNumber(moduleDoc) {
 export async function canAccessTopic(userId, topicId, topicDoc = null) {
   if (isDev()) return { allowed: true };
   if (await isReviewerUser(userId)) return { allowed: true };
+
   let topic = topicDoc;
   if (!topic || !topic.subject || typeof topic.subject !== 'object' || !topic.subject.module) {
-    topic = await Topic.findById(topicId).populate({ path: 'subject', populate: { path: 'module' } }).lean();
+    topic = await Topic.findById(topicId)
+      .populate({ path: 'subject', populate: { path: 'module' } })
+      .lean()
+      .catch(() => null);
   }
   if (!topic) return { allowed: false, reason: 'Topic not found' };
-  const moduleId = topic.subject?.module?._id || topic.subject?.module;
+
+  let moduleId = topic.subject?.module?._id || topic.subject?.module;
+  if (!moduleId && topic.subject) {
+    const subjectId = topic.subject._id || topic.subject;
+    const sub = await Subject.findById(subjectId).select('module').lean().catch(() => null);
+    moduleId = sub?.module;
+  }
   if (!moduleId) return { allowed: false, reason: 'Topic has no module' };
+
   return canAccessModule(userId, moduleId, topic.subject?.module);
 }
 
@@ -136,16 +159,9 @@ export async function canAccessTopicWithFreeTrial(user, topicId) {
   const userId = user?._id || user;
   if (!userId) return { allowed: false, reason: 'User not found' };
 
-  // Resolve topic and parent module
-  const topic = await Topic.findById(topicId).populate({ path: 'subject', populate: { path: 'module' } }).lean();
-  if (!topic) return { allowed: false, reason: 'Topic not found' };
-  const moduleId = topic.subject?.module?._id || topic.subject?.module;
-  if (!moduleId) return { allowed: false, reason: 'Topic has no module' };
-
-  // Check module-level access (which evaluates free-trial packages and validity)
-  const moduleAccess = await canAccessModule(userId, moduleId, topic.subject?.module);
-  if (moduleAccess.allowed) {
-    return { allowed: true, freeTrial: Boolean(moduleAccess.freeTrial) };
+  const topicAccess = await canAccessTopic(userId, topicId);
+  if (topicAccess.allowed) {
+    return { allowed: true, freeTrial: Boolean(topicAccess.freeTrial) };
   }
 
   // Legacy single-topic free trial support for historical accounts without an active package
@@ -153,7 +169,7 @@ export async function canAccessTopicWithFreeTrial(user, topicId) {
     return { allowed: true, freeTrial: true };
   }
 
-  return { allowed: false, reason: moduleAccess.reason || 'No active free trial for this module' };
+  return { allowed: false, reason: topicAccess.reason || 'No active free trial for this module' };
 }
 
 export async function canAccessModule(userId, moduleId, moduleDocParam = null) {
@@ -164,7 +180,8 @@ export async function canAccessModule(userId, moduleId, moduleDocParam = null) {
   if (!modIdStr) return { allowed: false, reason: 'Module not found' };
 
   let mod = moduleDocParam;
-  if (!mod || !mod.year || typeof mod.year !== 'object') {
+  const hasPopulatedYear = Boolean(mod && mod.year && typeof mod.year === 'object' && (mod.year.name || typeof mod.year.order === 'number'));
+  if (!hasPopulatedYear) {
     mod = await Module.findById(modIdStr).populate('year').lean().catch(() => null);
   }
   if (!mod) return { allowed: false, reason: 'Module not found' };
@@ -189,9 +206,6 @@ export async function canAccessModule(userId, moduleId, moduleDocParam = null) {
     .lean()
     .catch(() => []);
 
-  let userDoc = null;
-  let userYearNum = null;
-
   for (const up of userPackages) {
     const pkg = up.package;
     if (!pkg) continue;
@@ -200,21 +214,11 @@ export async function canAccessModule(userId, moduleId, moduleDocParam = null) {
     const hasModuleInPkg = Array.isArray(pkg.moduleIds) && pkg.moduleIds.some((m) => (m?._id || m)?.toString() === modIdStr);
 
     if (isTrialPkg) {
-      if (userDoc === null) {
-        userDoc = await User.findById(userId).select('academicDetails').lean().catch(() => null);
-        userYearNum = parseAcademicYear(userDoc?.academicDetails?.year);
-      }
-
       const pkgYearNum = parseAcademicYear(pkg.year);
-      // Strictly restrict trial packages to the student's academic year
-      if (userYearNum != null && pkgYearNum != null && userYearNum !== pkgYearNum) {
-        continue;
-      }
+      const isCanonicalTrial = isConfiguredTrialModule(pkgYearNum || moduleYearNum, modIdStr);
 
-      // Must be a canonical/configured free-trial module for this academic year
-      const effectiveYear = userYearNum || pkgYearNum || moduleYearNum;
-      const isCanonicalTrial = isConfiguredTrialModule(effectiveYear, modIdStr);
-      if (isCanonicalTrial && (hasModuleInPkg || isCanonicalTrial)) {
+      // An active, non-expired free trial package authorizes its assigned module or canonical trial module
+      if (hasModuleInPkg || isCanonicalTrial) {
         return { allowed: true, freeTrial: true };
       }
 
