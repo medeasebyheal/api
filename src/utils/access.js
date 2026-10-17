@@ -119,7 +119,10 @@ export async function getModuleYearNumber(moduleDoc) {
 export async function canAccessTopic(userId, topicId, topicDoc = null) {
   if (isDev()) return { allowed: true };
   if (await isReviewerUser(userId)) return { allowed: true };
-  const topic = topicDoc || await Topic.findById(topicId).populate({ path: 'subject', populate: { path: 'module' } }).lean();
+  let topic = topicDoc;
+  if (!topic || !topic.subject || typeof topic.subject !== 'object' || !topic.subject.module) {
+    topic = await Topic.findById(topicId).populate({ path: 'subject', populate: { path: 'module' } }).lean();
+  }
   if (!topic) return { allowed: false, reason: 'Topic not found' };
   const moduleId = topic.subject?.module?._id || topic.subject?.module;
   if (!moduleId) return { allowed: false, reason: 'Topic has no module' };
@@ -129,74 +132,28 @@ export async function canAccessTopic(userId, topicId, topicDoc = null) {
 export async function canAccessTopicWithFreeTrial(user, topicId) {
   if (isDev()) return { allowed: true, freeTrial: true };
   if (await isReviewerUser(user)) return { allowed: true, freeTrial: false };
-  // If user already used freeTrial earlier (legacy flag), allow only that topic
-  if (user.freeTrialUsed) {
-    return user.freeTrialUsed.toString() === topicId.toString()
-      ? { allowed: true, freeTrial: true }
-      : { allowed: false, reason: 'Free trial already used for another topic' };
+
+  const userId = user?._id || user;
+  if (!userId) return { allowed: false, reason: 'User not found' };
+
+  // Resolve topic and parent module
+  const topic = await Topic.findById(topicId).populate({ path: 'subject', populate: { path: 'module' } }).lean();
+  if (!topic) return { allowed: false, reason: 'Topic not found' };
+  const moduleId = topic.subject?.module?._id || topic.subject?.module;
+  if (!moduleId) return { allowed: false, reason: 'Topic has no module' };
+
+  // Check module-level access (which evaluates free-trial packages and validity)
+  const moduleAccess = await canAccessModule(userId, moduleId, topic.subject?.module);
+  if (moduleAccess.allowed) {
+    return { allowed: true, freeTrial: Boolean(moduleAccess.freeTrial) };
   }
 
-  // --- Collapsed Package lookup: single query instead of 4 cascading findOne calls ---
-  const freePlan = await Plan.findOne({ planKey: 'free-trial' }).lean().catch(() => null);
-
-  const pkgOrConditions = [
-    { planKey: 'free-trial' },
-    { name: /free[-\s]?trial/i },
-    { type: /free/i },
-  ];
-  if (freePlan) {
-    pkgOrConditions.unshift({ plan: freePlan._id });
+  // Legacy single-topic free trial support for historical accounts without an active package
+  if (user?.freeTrialUsed && user.freeTrialUsed.toString() === topicId.toString()) {
+    return { allowed: true, freeTrial: true };
   }
 
-  const allFreePackages = await Package.find({ $or: pkgOrConditions }).lean().catch(() => []);
-
-  if (!allFreePackages || allFreePackages.length === 0) {
-    return { allowed: false, reason: 'No active free trial' };
-  }
-
-  const freePkgIds = allFreePackages.map((p) => p._id);
-  const now = new Date();
-
-  // Single query to get all active free-trial UserPackages for this user
-  const trialUserPackages = await UserPackage.find({
-    user: user._id,
-    status: 'active',
-    package: { $in: freePkgIds },
-    $or: [{ expiresAt: { $gt: now } }, { expiresAt: { $exists: false } }],
-  })
-    .populate('package')
-    .lean()
-    .catch(() => []);
-
-  if (!trialUserPackages || trialUserPackages.length === 0) {
-    return { allowed: false, reason: 'No active free trial' };
-  }
-
-  // Build the list of modules from all free-trial packages matching the user's academic year,
-  // then allow the first topic of every subject within those modules.
-  const userYearNum = parseAcademicYear(user?.academicDetails?.year);
-  const moduleIds = [];
-  for (const up of trialUserPackages) {
-    const pkg = up.package;
-    if (!pkg) continue;
-    const pkgYearNum = parseAcademicYear(pkg.year);
-    if (userYearNum != null && pkgYearNum != null && userYearNum !== pkgYearNum) continue;
-
-    if (Array.isArray(pkg.moduleIds)) {
-      for (const m of pkg.moduleIds) {
-        const id = (m && (m._id || m)) || null;
-        if (id && isConfiguredTrialModule(userYearNum || pkgYearNum, id)) {
-          moduleIds.push(id);
-        }
-      }
-    }
-  }
-
-  const allowedIds = await getFirstTopicsForModules(moduleIds);
-  if (!allowedIds || allowedIds.length === 0) return { allowed: false, reason: 'Free trial topic(s) not available' };
-  const allowed = allowedIds.some((id) => id?.toString() === topicId.toString());
-  if (!allowed) return { allowed: false, reason: 'Free trial allows only the first topic of each subject in the package modules' };
-  return { allowed: true, freeTrial: true };
+  return { allowed: false, reason: moduleAccess.reason || 'No active free trial for this module' };
 }
 
 export async function canAccessModule(userId, moduleId, moduleDocParam = null) {

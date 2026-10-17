@@ -205,7 +205,7 @@ export const listTopics = async (req, res, next) => {
 export const getTopic = async (req, res, next) => {
   try {
     const topic = await Topic.findById(req.params.id)
-      .populate({ path: 'subject', populate: { path: 'module', select: 'name' } })
+      .populate({ path: 'subject', populate: { path: 'module' } })
       .lean();
 
     if (!topic) return res.status(404).json({ message: 'Topic not found' });
@@ -221,12 +221,15 @@ export const getTopic = async (req, res, next) => {
 
       if (withPackage.allowed) {
         hasAccess = true;
+        if (withPackage.freeTrial) {
+          usedFreeTrial = true;
+        }
       } else {
         const withTrial = await canAccessTopicWithFreeTrial(req.user, topic._id);
 
-        if (withTrial.allowed && withTrial.freeTrial) {
+        if (withTrial.allowed) {
           hasAccess = true;
-          usedFreeTrial = true;
+          usedFreeTrial = Boolean(withTrial.freeTrial);
         }
 
         if (!req.user.freeTrialUsed && withTrial.allowed) {
@@ -238,14 +241,11 @@ export const getTopic = async (req, res, next) => {
     if (
       req.query.useFreeTrial === 'true' &&
       req.user &&
-      !req.user.freeTrialUsed &&
       !hasAccess
     ) {
       const trialCheck = await canAccessTopicWithFreeTrial(req.user, topic._id);
 
       if (trialCheck.allowed) {
-        await User.findByIdAndUpdate(req.user._id, { freeTrialUsed: topic._id });
-
         hasAccess = true;
         usedFreeTrial = true;
         canUseFreeTrialForThisTopic = false;
@@ -321,15 +321,16 @@ export const checkTopicAccess = async (req, res, next) => {
     const result = await canAccessTopic(req.user._id, req.params.id);
 
     if (result.allowed) {
-      return res.json({ allowed: true });
+      return res.json({ allowed: true, freeTrial: Boolean(result.freeTrial) });
     }
 
     const withTrial = await canAccessTopicWithFreeTrial(req.user, req.params.id);
 
     const payload = {
       allowed: withTrial.allowed,
-      canUseFreeTrial: withTrial.allowed && !req.user.freeTrialUsed,
-      reason: result.reason,
+      canUseFreeTrial: withTrial.allowed,
+      freeTrial: Boolean(withTrial.freeTrial),
+      reason: result.reason || withTrial.reason,
     };
 
     res.json(payload);

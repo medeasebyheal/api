@@ -2,7 +2,7 @@ import { Ospe } from '../models/Ospe.js';
 import { OspeAttempt } from '../models/OspeAttempt.js';
 import { Topic } from '../models/Topic.js';
 import { Subject } from '../models/Subject.js';
-import { canAccessModule, canAccessTopic } from '../utils/access.js';
+import { canAccessModule, canAccessTopic, canAccessTopicWithFreeTrial, isDev, isReviewerUser } from '../utils/access.js';
 import { evaluateOspeWrittenAnswer } from '../utils/ospeEvaluateOpenAI.js';
 
 /** Normalize for fallback string comparison: lowercase, trim, collapse spaces. */
@@ -17,6 +17,50 @@ function getFlatQuestions(ospe) {
     : (ospe.questions || []);
 }
 
+/**
+ * Validates access to an OSPE resource across module, subject, and topic relationships.
+ * Supports active module free-trial entitlements, subscriptions, and reviewer accounts.
+ */
+export async function canAccessOspeResource(userOrId, ospeDoc) {
+  if (!userOrId || !ospeDoc) return { allowed: false, reason: 'Invalid parameters' };
+  const userId = userOrId._id || userOrId;
+  if (isDev()) return { allowed: true };
+  if (await isReviewerUser(userId)) return { allowed: true };
+
+  // 1. Direct module check if ospe has module
+  const targetModuleId = ospeDoc.module?._id || ospeDoc.module;
+  if (targetModuleId) {
+    const modAccess = await canAccessModule(userId, targetModuleId, ospeDoc.module?._id ? ospeDoc.module : null);
+    if (modAccess.allowed) return { allowed: true, freeTrial: modAccess.freeTrial };
+  }
+
+  // 2. Check subject's module if ospe has subject
+  const subjectId = ospeDoc.subject?._id || ospeDoc.subject;
+  if (subjectId) {
+    let subModuleId = ospeDoc.subject?.module?._id || ospeDoc.subject?.module;
+    if (!subModuleId) {
+      const sub = await Subject.findById(subjectId).select('module').lean();
+      subModuleId = sub?.module;
+    }
+    if (subModuleId) {
+      const modAccess = await canAccessModule(userId, subModuleId);
+      if (modAccess.allowed) return { allowed: true, freeTrial: modAccess.freeTrial };
+    }
+  }
+
+  // 3. Check topic if ospe has topic
+  const topicId = ospeDoc.topic?._id || ospeDoc.topic;
+  if (topicId) {
+    const topAccess = await canAccessTopic(userId, topicId, ospeDoc.topic?._id ? ospeDoc.topic : null);
+    if (topAccess.allowed) return { allowed: true, freeTrial: topAccess.freeTrial };
+
+    const trialAccess = await canAccessTopicWithFreeTrial(userOrId, topicId);
+    if (trialAccess.allowed) return { allowed: true, freeTrial: true };
+  }
+
+  return { allowed: false, reason: 'Access denied to this OSPE' };
+}
+
 export const listByModule = async (req, res, next) => {
   try {
     if (!req.user) {
@@ -29,13 +73,12 @@ export const listByModule = async (req, res, next) => {
       return res.status(403).json({ message: 'Access denied to this module' });
     }
 
-    const filter = { module: req.params.moduleId };
+    const filter = { module: req.params.moduleId, deleted: { $ne: true } };
     if (req.query.topicId) {
       filter.topic = req.query.topicId;
     } else if (req.query.subjectId) {
       filter.subject = req.query.subjectId;
     } else if (req.query.all !== 'true') {
-      filter.subject = { $in: [null, undefined] };
       filter.topic = { $in: [null, undefined] };
     }
 
@@ -62,13 +105,13 @@ export const listBySubject = async (req, res, next) => {
     }
 
     const moduleId = subject.module?._id || subject.module;
-    const access = await canAccessModule(req.user._id, moduleId);
+    const access = await canAccessModule(req.user._id, moduleId, subject.module?._id ? subject.module : null);
 
     if (!access.allowed) {
       return res.status(403).json({ message: 'Access denied to this subject' });
     }
 
-    const filter = { subject: req.params.subjectId };
+    const filter = { subject: req.params.subjectId, deleted: { $ne: true } };
     if (req.query.topicId) {
       filter.topic = req.query.topicId;
     } else if (req.query.all !== 'true') {
@@ -92,17 +135,20 @@ export const listByTopic = async (req, res, next) => {
       return res.status(401).json({ message: 'Authentication required' });
     }
 
-    const topic = await Topic.findById(req.params.topicId).populate('subject');
+    const topic = await Topic.findById(req.params.topicId).populate({ path: 'subject', populate: { path: 'module' } });
     if (!topic) {
       return res.status(404).json({ message: 'Topic not found' });
     }
 
-    const access = await canAccessTopic(req.user._id, topic._id, topic);
+    let access = await canAccessTopic(req.user._id, topic._id, topic);
+    if (!access.allowed) {
+      access = await canAccessTopicWithFreeTrial(req.user, topic._id);
+    }
     if (!access.allowed) {
       return res.status(403).json({ message: 'Access denied to this topic' });
     }
 
-    const ospes = await Ospe.find({ topic: req.params.topicId })
+    const ospes = await Ospe.find({ topic: req.params.topicId, deleted: { $ne: true } })
       .select('name thumbnailUrl type module subject topic createdAt updatedAt stations.imageUrl stations._id questions._id')
       .sort({ createdAt: 1 })
       .lean();
@@ -128,25 +174,8 @@ export const getOne = async (req, res, next) => {
       return res.status(401).json({ message: 'Authentication required' });
     }
 
-    let allowed = false;
-    if (ospe.topic) {
-      const topicAccess = await canAccessTopic(req.user._id, ospe.topic._id || ospe.topic);
-      allowed = topicAccess.allowed;
-    }
-    if (!allowed && ospe.subject) {
-      const subjectDoc = ospe.subject._id ? ospe.subject : await Subject.findById(ospe.subject).populate('module');
-      const moduleId = subjectDoc?.module?._id || subjectDoc?.module;
-      if (moduleId) {
-        const access = await canAccessModule(req.user._id, moduleId);
-        allowed = access.allowed;
-      }
-    }
-    if (!allowed && ospe.module) {
-      const access = await canAccessModule(req.user._id, ospe.module._id || ospe.module);
-      allowed = access.allowed;
-    }
-
-    if (!allowed) {
+    const access = await canAccessOspeResource(req.user, ospe);
+    if (!access.allowed) {
       return res.status(403).json({ message: 'Access denied' });
     }
 
@@ -169,31 +198,21 @@ export const submitAttempt = async (req, res, next) => {
   try {
     const { ospeId, answers } = req.body;
 
-    const ospe = await Ospe.findById(ospeId);
+    const ospe = await Ospe.findById(ospeId)
+      .populate('module')
+      .populate('subject')
+      .populate('topic');
 
     if (!ospe) {
       return res.status(404).json({ message: 'OSPE not found' });
     }
 
-    let allowed = false;
-    if (ospe.topic) {
-      const topicAccess = await canAccessTopic(req.user._id, ospe.topic.toString());
-      allowed = topicAccess.allowed;
-    }
-    if (!allowed && ospe.subject) {
-      const subjectDoc = await Subject.findById(ospe.subject).populate('module');
-      const moduleId = subjectDoc?.module?._id || subjectDoc?.module;
-      if (moduleId) {
-        const access = await canAccessModule(req.user._id, moduleId);
-        allowed = access.allowed;
-      }
-    }
-    if (!allowed && ospe.module) {
-      const access = await canAccessModule(req.user._id, ospe.module.toString());
-      allowed = access.allowed;
+    if (!req.user) {
+      return res.status(401).json({ message: 'Authentication required' });
     }
 
-    if (!allowed) {
+    const access = await canAccessOspeResource(req.user, ospe);
+    if (!access.allowed) {
       return res.status(403).json({ message: 'Access denied' });
     }
 

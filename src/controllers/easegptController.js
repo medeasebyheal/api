@@ -2,7 +2,8 @@ import { Mcq } from '../models/Mcq.js';
 import { Ospe } from '../models/Ospe.js';
 import { EaseGPTResponse } from '../models/EaseGPTResponse.js';
 import { OspeEaseGPTResponse } from '../models/OspeEaseGPTResponse.js';
-import { canAccessTopic, canAccessModule } from '../utils/access.js';
+import { canAccessTopic, canAccessModule, canAccessTopicWithFreeTrial } from '../utils/access.js';
+import { canAccessOspeResource } from './ospeController.js';
 import { generateChatReply, generateOspeChatReply } from '../utils/easegptGemini.js';
 import { rateLimitUser } from '../middleware/rateLimitParse.js';
 
@@ -52,7 +53,10 @@ export const easegptChat = async (req, res, next) => {
       return res.status(400).json({ message: 'MCQ has no topic' });
     }
 
-    const access = await canAccessTopic(req.user._id, topicId);
+    let access = await canAccessTopic(req.user._id, topicId);
+    if (!access.allowed) {
+      access = await canAccessTopicWithFreeTrial(req.user, topicId);
+    }
     if (!access.allowed) {
       return res.status(403).json({ message: 'Access denied to this topic' });
     }
@@ -145,12 +149,15 @@ export const easegptOspeChat = async (req, res, next) => {
         .json({ message: 'message is required and must be non-empty' });
     }
 
-    const ospe = await Ospe.findById(ospeId);
+    const ospe = await Ospe.findById(ospeId)
+      .populate('module')
+      .populate('subject')
+      .populate('topic');
     if (!ospe) {
       return res.status(404).json({ message: 'OSPE not found' });
     }
 
-    const access = await canAccessModule(req.user._id, ospe.module.toString());
+    const access = await canAccessOspeResource(req.user, ospe);
     if (!access.allowed) {
       return res.status(403).json({ message: 'Access denied to this module' });
     }
