@@ -208,6 +208,10 @@ const idempotencyCache = new Map();
 const inFlightRequests = new Map();
 const IDEMPOTENCY_TTL_MS = 10 * 60 * 1000; // 10 minutes
 
+// Cooldown cache for invalid Brevo credentials to prevent repeatedly retrying known-bad configurations
+const invalidKeyCache = new Map();
+const INVALID_KEY_COOLDOWN_MS = 60 * 1000; // 1 minute cooldown
+
 function cleanExpiredIdempotencyKeys() {
   const now = Date.now();
   for (const [key, entry] of idempotencyCache.entries()) {
@@ -217,56 +221,133 @@ function cleanExpiredIdempotencyKeys() {
   }
 }
 
+export function isBrevoKeyKnownInvalid(apiKey) {
+  if (!apiKey) return true;
+  const lastFailed = invalidKeyCache.get(apiKey);
+  if (!lastFailed) return false;
+  if (Date.now() - lastFailed < INVALID_KEY_COOLDOWN_MS) {
+    return true;
+  }
+  invalidKeyCache.delete(apiKey);
+  return false;
+}
+
+export function markBrevoKeyInvalid(apiKey) {
+  if (apiKey) {
+    invalidKeyCache.set(apiKey, Date.now());
+  }
+}
+
+export function _clearInvalidKeyCache() {
+  invalidKeyCache.clear();
+}
+
 export function _clearIdempotencyCache() {
   idempotencyCache.clear();
   inFlightRequests.clear();
+  invalidKeyCache.clear();
 }
 
-async function sendWithResend({ to, subject, text, html, idempotencyKey }) {
-  const fromAddress = getFromAddress();
-  const headers = {
-    'Authorization': `Bearer ${process.env.RESEND_API_KEY}`,
-    'Content-Type': 'application/json',
-  };
-  if (idempotencyKey) {
-    headers['Idempotency-Key'] = idempotencyKey;
-  }
+/**
+ * Classifies Brevo API errors and determines fallback eligibility.
+ * Eligible: quota/credits exhaustion (402), rate limit (429), server outage (5xx),
+ * authentication error (401), account/domain permissions (403).
+ * Ineligible: client validation errors (400) or ambiguous network timeouts.
+ */
+export function classifyBrevoError({ status, data, headers, message, error } = {}) {
+  const statusCode = status || data?.statusCode;
+  const code = String(data?.code || '').toLowerCase();
+  const msg = String(data?.message || message || error || '').toLowerCase();
 
-  const response = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      from: fromAddress,
-      to: Array.isArray(to) ? to : [to],
-      subject,
-      text: text || undefined,
-      html: html || undefined,
-    }),
-    signal: AbortSignal.timeout(15000),
-  });
-
-  const data = await response.json().catch(() => ({}));
-
-  if (!response.ok) {
-    const errorMsg = data.message || data.error || `HTTP ${response.status} ${response.statusText}`;
-    const isQuota = isResendQuotaError({
-      status: response.status,
-      data,
-      headers: response.headers,
-      message: errorMsg,
-    });
+  // 1. Rate Limit (429 Too Many Requests)
+  if (
+    statusCode === 429 ||
+    code === 'too_many_requests' ||
+    code === 'rate_limit_exceeded' ||
+    msg.includes('rate limit') ||
+    msg.includes('too many requests')
+  ) {
     return {
-      success: false,
-      isQuotaExceeded: isQuota,
-      status: response.status,
-      error: errorMsg,
-      data,
+      category: 'rate_limit',
+      isFallbackEligible: true,
     };
   }
 
+  // 2. Authentication / Invalid Credentials (401 Unauthorized)
+  if (
+    statusCode === 401 ||
+    code === 'unauthorized' ||
+    msg.includes('unauthorized') ||
+    msg.includes('key not found') ||
+    msg.includes('invalid api key')
+  ) {
+    return {
+      category: 'authentication_error',
+      isFallbackEligible: true,
+    };
+  }
+
+  // 3. Quota / Credits Exhausted (402 Payment Required or specific credit terms)
+  const quotaKeywords = [
+    'credit',
+    'credits',
+    'not_enough_credits',
+    'quota',
+    'quota_exceeded',
+    'daily sending limit',
+    'daily quota',
+    'monthly quota',
+    'insufficient credit',
+    'plan limit',
+    'account suspended',
+    'reseller_permission_denied',
+  ];
+  const isQuota = statusCode === 402 ||
+    code === 'not_enough_credits' ||
+    code === 'payment_required' ||
+    quotaKeywords.some(kw => msg.includes(kw) || code.includes(kw));
+
+  if (isQuota) {
+    return {
+      category: 'quota_exceeded',
+      isFallbackEligible: true,
+    };
+  }
+
+  // 4. Temporary Outage / Server Errors (5xx)
+  if (statusCode >= 500 && statusCode < 600) {
+    return {
+      category: 'provider_outage',
+      isFallbackEligible: true,
+    };
+  }
+
+  // 5. Account or Sender Configuration / Permissions (403 Forbidden)
+  if (
+    statusCode === 403 ||
+    code === 'permission_denied' ||
+    msg.includes('permission') ||
+    msg.includes('not validated') ||
+    msg.includes('not authenticated')
+  ) {
+    return {
+      category: 'configuration_error',
+      isFallbackEligible: true,
+    };
+  }
+
+  // 6. Client validation errors (400 Bad Request)
+  if (statusCode === 400) {
+    return {
+      category: 'client_error',
+      isFallbackEligible: false,
+    };
+  }
+
+  // Default provider error
   return {
-    success: true,
-    messageId: data.id,
+    category: 'provider_error',
+    isFallbackEligible: statusCode ? statusCode >= 400 : true,
   };
 }
 
@@ -275,6 +356,8 @@ async function sendWithBrevo({ to, subject, text, html, idempotencyKey }) {
     return {
       success: false,
       error: 'BREVO_API_KEY not configured in environment',
+      category: 'authentication_error',
+      isFallbackEligible: true,
     };
   }
 
@@ -317,6 +400,63 @@ async function sendWithBrevo({ to, subject, text, html, idempotencyKey }) {
 
   if (!response.ok) {
     const errorMsg = data.message || data.code || `HTTP ${response.status} ${response.statusText}`;
+    const classification = classifyBrevoError({
+      status: response.status,
+      data,
+      headers: response.headers,
+      message: errorMsg,
+    });
+    return {
+      success: false,
+      status: response.status,
+      error: errorMsg,
+      data,
+      category: classification.category,
+      isFallbackEligible: classification.isFallbackEligible,
+    };
+  }
+
+  return {
+    success: true,
+    messageId: data.messageId || data.id,
+  };
+}
+
+async function sendWithResend({ to, subject, text, html, idempotencyKey }) {
+  if (!process.env.RESEND_API_KEY) {
+    return {
+      success: false,
+      error: 'RESEND_API_KEY not configured in environment',
+      category: 'authentication_error',
+    };
+  }
+
+  const fromAddress = getFromAddress();
+  const headers = {
+    'Authorization': `Bearer ${process.env.RESEND_API_KEY}`,
+    'Content-Type': 'application/json',
+  };
+  if (idempotencyKey) {
+    headers['Idempotency-Key'] = idempotencyKey;
+  }
+
+  const response = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      from: fromAddress,
+      to: Array.isArray(to) ? to : [to],
+      subject,
+      text: text || undefined,
+      html: html || undefined,
+    }),
+    signal: AbortSignal.timeout(15000),
+  });
+
+  const data = await response.json().catch(() => ({}));
+
+  if (!response.ok) {
+    const errorMsg = data.message || data.error || `HTTP ${response.status} ${response.statusText}`;
     return {
       success: false,
       status: response.status,
@@ -327,7 +467,7 @@ async function sendWithBrevo({ to, subject, text, html, idempotencyKey }) {
 
   return {
     success: true,
-    messageId: data.messageId || data.id,
+    messageId: data.id,
   };
 }
 
@@ -375,118 +515,203 @@ export async function sendEmail({ to, subject, text, html, idempotencyKey }) {
   }
 
   const executeSend = async () => {
-    // 1. Primary: Resend HTTP API
-    if (process.env.RESEND_API_KEY) {
-      try {
-        const resendResult = await sendWithResend({ to, subject, text, html, idempotencyKey });
+    const brevoKey = process.env.BREVO_API_KEY;
+    const isBrevoConfigured = Boolean(brevoKey);
+    const isBrevoInvalid = isBrevoKeyKnownInvalid(brevoKey);
 
-        if (resendResult.success) {
-          console.log(`[EMAIL SUCCESS via Resend API] Sent to ${recipientSummary} (Message ID: ${resendResult.messageId})`);
-          return {
-            sent: true,
-            messageId: resendResult.messageId,
-            provider: 'resend',
-            fallbackTriggered: false,
-          };
-        }
-
-        // Resend failed - determine if it is due to daily sending quota exhaustion
-        if (resendResult.isQuotaExceeded) {
-          console.warn(`[EMAIL FALLBACK] Resend daily sending quota exhausted (${resendResult.error}). Attempting automatic fallback to Brevo for recipient: ${recipientSummary}`);
-
-          // Automatic Fallback to Brevo
-          if (process.env.BREVO_API_KEY) {
-            try {
-              const brevoResult = await sendWithBrevo({ to, subject, text, html, idempotencyKey });
-
-              if (brevoResult.success) {
-                console.log(`[EMAIL SUCCESS via Brevo API (Fallback)] Sent to ${recipientSummary} (Message ID: ${brevoResult.messageId})`);
-                return {
-                  sent: true,
-                  messageId: brevoResult.messageId,
-                  provider: 'brevo',
-                  fallbackTriggered: true,
-                };
-              }
-
-              console.error(`[EMAIL ERROR via Brevo API (Fallback)] Failed to send email to ${recipientSummary}: ${brevoResult.error}`);
-              console.error(`[EMAIL DELIVERY FAILED] Both Resend and Brevo providers failed for recipient: ${recipientSummary}`);
-              return {
-                sent: false,
-                error: `Resend daily quota exhausted (${resendResult.error}); Brevo fallback failed: ${brevoResult.error}`,
-                provider: 'brevo',
-                fallbackTriggered: true,
-              };
-            } catch (brevoErr) {
-              console.error(`[EMAIL ERROR via Brevo API (Fallback)] Exception while sending email to ${recipientSummary}: ${brevoErr.message}`);
-              return {
-                sent: false,
-                error: `Resend daily quota exhausted (${resendResult.error}); Brevo fallback error: ${brevoErr.message}`,
-                provider: 'brevo',
-                fallbackTriggered: true,
-              };
-            }
-          } else {
-            console.error(`[EMAIL ERROR] Resend daily sending quota exhausted (${resendResult.error}), but Brevo fallback is not configured (missing BREVO_API_KEY).`);
-            return {
-              sent: false,
-              error: `Resend daily quota exhausted (${resendResult.error}); Brevo fallback unavailable (BREVO_API_KEY not configured)`,
-              provider: 'resend',
-              fallbackTriggered: false,
-            };
-          }
-        }
-
-        // Non-quota Resend failure (e.g. 400 Bad Request, 401 Unauthorized, etc.)
-        // DO NOT fallback to Brevo to prevent duplicate delivery or unnecessary provider switching
-        console.error(`[EMAIL ERROR via Resend API] Failed to send email to ${recipientSummary}: ${resendResult.error} (Fallback not triggered: non-quota error)`);
-        return {
-          sent: false,
-          error: resendResult.error,
-          provider: 'resend',
-          fallbackTriggered: false,
-        };
-      } catch (resendErr) {
-        // Network timeout / connection reset / fetch exception
-        // DO NOT fallback to Brevo on ambiguous network timeouts to prevent duplicate delivery!
-        console.error(`[EMAIL ERROR via Resend API] Network or connection error to ${recipientSummary}: ${resendErr.message} (Fallback not triggered to prevent duplicate delivery)`);
-        return {
-          sent: false,
-          error: resendErr.message,
-          provider: 'resend',
-          fallbackTriggered: false,
-        };
-      }
-    }
-
-    // 2. Direct Brevo API (if RESEND_API_KEY is not set but BREVO_API_KEY is configured)
-    if (process.env.BREVO_API_KEY) {
+    // 1. Primary Transport: Brevo HTTP API
+    if (isBrevoConfigured && !isBrevoInvalid) {
       try {
         const brevoResult = await sendWithBrevo({ to, subject, text, html, idempotencyKey });
+
         if (brevoResult.success) {
           console.log(`[EMAIL SUCCESS via Brevo API] Sent to ${recipientSummary} (Message ID: ${brevoResult.messageId})`);
           return {
             sent: true,
             messageId: brevoResult.messageId,
             provider: 'brevo',
+            primaryProvider: 'brevo',
             fallbackTriggered: false,
+            failureCategory: null,
           };
         }
-        console.error(`[EMAIL ERROR via Brevo API] Failed to send email to ${recipientSummary}: ${brevoResult.error}`);
+
+        const category = brevoResult.category || 'provider_error';
+        const isEligible = brevoResult.isFallbackEligible;
+
+        if (category === 'authentication_error') {
+          markBrevoKeyInvalid(brevoKey);
+          console.error(`[EMAIL CONFIG ERROR] Brevo API authentication failed (${brevoResult.error}). Brevo key marked invalid. Applying fallback policy to Resend.`);
+        }
+
+        // Automatic fallback to Resend for eligible failures (quota, rate limit, outage, auth)
+        if (isEligible) {
+          console.warn(`[EMAIL FALLBACK] Primary provider Brevo delivery failed (${category}: ${brevoResult.error}). Attempting automatic fallback to Resend for recipient: ${recipientSummary}`);
+
+          if (process.env.RESEND_API_KEY) {
+            try {
+              const resendResult = await sendWithResend({ to, subject, text, html, idempotencyKey });
+
+              if (resendResult.success) {
+                console.log(`[EMAIL SUCCESS via Resend API (Fallback)] Sent to ${recipientSummary} (Message ID: ${resendResult.messageId})`);
+                return {
+                  sent: true,
+                  messageId: resendResult.messageId,
+                  provider: 'resend',
+                  primaryProvider: 'brevo',
+                  fallbackTriggered: true,
+                  failureCategory: category,
+                };
+              }
+
+              console.error(`[EMAIL ERROR via Resend API (Fallback)] Failed to send email to ${recipientSummary}: ${resendResult.error}`);
+              console.error(`[EMAIL DELIVERY FAILED] Both Brevo and Resend providers failed for recipient: ${recipientSummary}`);
+              return {
+                sent: false,
+                error: `Brevo primary failed (${brevoResult.error}); Resend fallback failed: ${resendResult.error}`,
+                provider: 'resend',
+                primaryProvider: 'brevo',
+                fallbackTriggered: true,
+                failureCategory: category,
+              };
+            } catch (resendErr) {
+              console.error(`[EMAIL ERROR via Resend API (Fallback)] Exception while sending email to ${recipientSummary}: ${resendErr.message}`);
+              return {
+                sent: false,
+                error: `Brevo primary failed (${brevoResult.error}); Resend fallback error: ${resendErr.message}`,
+                provider: 'resend',
+                primaryProvider: 'brevo',
+                fallbackTriggered: true,
+                failureCategory: category,
+              };
+            }
+          } else {
+            console.error(`[EMAIL ERROR] Brevo delivery failed (${category}: ${brevoResult.error}), but Resend fallback is not configured (missing RESEND_API_KEY).`);
+            return {
+              sent: false,
+              error: `Brevo delivery failed (${brevoResult.error}); Resend fallback unavailable (RESEND_API_KEY not configured)`,
+              provider: 'brevo',
+              primaryProvider: 'brevo',
+              fallbackTriggered: false,
+              failureCategory: category,
+            };
+          }
+        }
+
+        // Ineligible Brevo error (e.g. 400 Bad Request with client validation error)
+        console.error(`[EMAIL ERROR via Brevo API] Failed to send email to ${recipientSummary}: ${brevoResult.error} (Fallback not triggered: ${category})`);
         return {
           sent: false,
           error: brevoResult.error,
           provider: 'brevo',
+          primaryProvider: 'brevo',
           fallbackTriggered: false,
+          failureCategory: category,
         };
-      } catch (err) {
-        console.error(`[EMAIL ERROR via Brevo API] Exception sending email to ${recipientSummary}: ${err.message}`);
+      } catch (brevoErr) {
+        // Network timeout / connection reset / abort exception
+        const isTimeout = brevoErr.name === 'TimeoutError' || brevoErr.name === 'AbortError' || /timeout|aborted/i.test(brevoErr.message);
+        if (isTimeout) {
+          // Ambiguous network timeout: Brevo may have accepted and processed the message
+          // Suppress fallback to prevent sending duplicate emails to the recipient
+          console.error(`[EMAIL TIMEOUT via Brevo API] Ambiguous timeout while contacting Brevo for ${recipientSummary}: ${brevoErr.message}. Fallback suppressed to prevent duplicate delivery.`);
+          return {
+            sent: false,
+            error: `Brevo network timeout: ${brevoErr.message} (fallback suppressed to prevent duplicate delivery)`,
+            provider: 'brevo',
+            primaryProvider: 'brevo',
+            fallbackTriggered: false,
+            failureCategory: 'ambiguous_timeout',
+          };
+        }
+
+        // Non-timeout network error (e.g. DNS failure, connection refused - provider outage)
+        console.warn(`[EMAIL FALLBACK] Brevo connection error (${brevoErr.message}). Attempting automatic fallback to Resend for recipient: ${recipientSummary}`);
+        if (process.env.RESEND_API_KEY) {
+          try {
+            const resendResult = await sendWithResend({ to, subject, text, html, idempotencyKey });
+            if (resendResult.success) {
+              console.log(`[EMAIL SUCCESS via Resend API (Fallback)] Sent to ${recipientSummary} (Message ID: ${resendResult.messageId})`);
+              return {
+                sent: true,
+                messageId: resendResult.messageId,
+                provider: 'resend',
+                primaryProvider: 'brevo',
+                fallbackTriggered: true,
+                failureCategory: 'provider_outage',
+              };
+            }
+            return {
+              sent: false,
+              error: `Brevo connection failed (${brevoErr.message}); Resend fallback failed: ${resendResult.error}`,
+              provider: 'resend',
+              primaryProvider: 'brevo',
+              fallbackTriggered: true,
+              failureCategory: 'provider_outage',
+            };
+          } catch (resendErr) {
+            return {
+              sent: false,
+              error: `Brevo connection failed (${brevoErr.message}); Resend fallback error: ${resendErr.message}`,
+              provider: 'resend',
+              primaryProvider: 'brevo',
+              fallbackTriggered: true,
+              failureCategory: 'provider_outage',
+            };
+          }
+        }
         return {
           sent: false,
-          error: err.message,
+          error: `Brevo connection error: ${brevoErr.message}`,
           provider: 'brevo',
+          primaryProvider: 'brevo',
           fallbackTriggered: false,
+          failureCategory: 'provider_outage',
         };
+      }
+    }
+
+    // 2. Fallback if Brevo is not configured or known invalid
+    if (!isBrevoConfigured || isBrevoInvalid) {
+      const diagReason = !isBrevoConfigured
+        ? 'BREVO_API_KEY not configured in environment'
+        : 'Brevo credentials marked invalid (cooldown active)';
+      console.warn(`[EMAIL CONFIG ERROR] ${diagReason}. Attempting delivery with fallback provider (Resend).`);
+
+      if (process.env.RESEND_API_KEY) {
+        try {
+          const resendResult = await sendWithResend({ to, subject, text, html, idempotencyKey });
+          if (resendResult.success) {
+            console.log(`[EMAIL SUCCESS via Resend API (Fallback)] Sent to ${recipientSummary} (Message ID: ${resendResult.messageId})`);
+            return {
+              sent: true,
+              messageId: resendResult.messageId,
+              provider: 'resend',
+              primaryProvider: 'brevo',
+              fallbackTriggered: true,
+              failureCategory: 'configuration_error',
+            };
+          }
+          console.error(`[EMAIL ERROR via Resend API] Failed to send email to ${recipientSummary}: ${resendResult.error}`);
+          return {
+            sent: false,
+            error: `${diagReason}; Resend failed: ${resendResult.error}`,
+            provider: 'resend',
+            primaryProvider: 'brevo',
+            fallbackTriggered: true,
+            failureCategory: 'configuration_error',
+          };
+        } catch (resendErr) {
+          console.error(`[EMAIL ERROR via Resend API] Exception sending email to ${recipientSummary}: ${resendErr.message}`);
+          return {
+            sent: false,
+            error: `${diagReason}; Resend error: ${resendErr.message}`,
+            provider: 'resend',
+            primaryProvider: 'brevo',
+            fallbackTriggered: true,
+            failureCategory: 'configuration_error',
+          };
+        }
       }
     }
 
@@ -499,23 +724,27 @@ export async function sendEmail({ to, subject, text, html, idempotencyKey }) {
           sent: true,
           messageId: smtpResult.messageId,
           provider: 'smtp',
-          fallbackTriggered: false,
+          primaryProvider: 'brevo',
+          fallbackTriggered: true,
+          failureCategory: 'configuration_error',
         };
       }
-      console.error(`[EMAIL ERROR via SMTP] Failed to send email to ${recipientSummary}: ${smtpResult.error}`);
       return {
         sent: false,
-        error: smtpResult.error,
-        provider: 'smtp',
+        error: `No email providers configured or all failed: ${smtpResult.error}`,
+        provider: 'none',
+        primaryProvider: 'brevo',
         fallbackTriggered: false,
+        failureCategory: 'configuration_error',
       };
     } catch (err) {
-      console.error(`[EMAIL ERROR via SMTP] Failed to send email to ${recipientSummary}: ${err.message}`);
       return {
         sent: false,
-        error: err.message,
-        provider: 'smtp',
+        error: `All email providers failed: ${err.message}`,
+        provider: 'none',
+        primaryProvider: 'brevo',
         fallbackTriggered: false,
+        failureCategory: 'configuration_error',
       };
     }
   };
