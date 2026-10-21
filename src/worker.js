@@ -32,7 +32,7 @@ export default {
           'Access-Control-Allow-Origin': origin,
           'Access-Control-Allow-Credentials': 'true',
           'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-          'Access-Control-Allow-Headers': 'Origin, X-Requested-With, Content-Type, Accept, Authorization, x-device-id, x-device-name, x-super-admin-secret',
+          'Access-Control-Allow-Headers': 'Origin, X-Requested-With, Content-Type, Accept, Authorization, x-device-id, x-device-name, x-super-admin-secret, x-client-platform, x-app-platform, x-app-version, x-app-build, x-request-start',
           'Access-Control-Max-Age': '86400',
           'Vary': 'Origin',
         },

@@ -92,7 +92,7 @@ export const isOriginAllowed = (origin) => {
 
   // Match Cloudflare Workers deployments for MedEase
   if (/^https:\/\/([a-z0-9-]+\.)?medease(-[a-z0-9-]+)?\.(medeasebyheal\.)?workers\.dev$/i.test(norm) ||
-      /^https:\/\/medease(-[a-z0-9-]+)?\.workers\.dev$/i.test(norm)) {
+    /^https:\/\/medease(-[a-z0-9-]+)?\.workers\.dev$/i.test(norm)) {
     return true;
   }
 
@@ -127,6 +127,7 @@ const corsOptions = {
     'x-app-platform',
     'x-app-version',
     'x-app-build',
+    'x-request-start',
   ],
   optionsSuccessStatus: 204,
   maxAge: 86400, // 24 hours preflight cache
@@ -147,7 +148,7 @@ app.use((req, res, next) => {
       res.setHeader('Access-Control-Allow-Credentials', 'true');
       res.setHeader(
         'Access-Control-Allow-Headers',
-        'Origin, X-Requested-With, Content-Type, Accept, Authorization, x-device-id, x-device-name, x-super-admin-secret, x-client-platform, x-app-platform, x-app-version, x-app-build'
+        'Origin, X-Requested-With, Content-Type, Accept, Authorization, x-device-id, x-device-name, x-super-admin-secret, x-client-platform, x-app-platform, x-app-version, x-app-build, x-request-start'
       );
       res.setHeader(
         'Access-Control-Allow-Methods',

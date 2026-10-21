@@ -380,6 +380,135 @@ export const generateCustomTest = async (req, res, next) => {
 };
 
 /**
+ * Pure calculation helper for Grand Test scoring and attempt history.
+ * Preserves every attempt independently and guarantees that an incorrect
+ * first attempt is never retroactively counted as correct even after retrying.
+ */
+export function calculateGrandTestScoring({ mcqs = [], answers = {}, attemptHistory = {} }) {
+  let firstAttemptCorrectCount = 0;
+  let firstAttemptIncorrectCount = 0;
+  let unansweredCount = 0;
+  let eventualSuccessCount = 0;
+  const mcqResults = [];
+  const cleanAttemptHistory = {};
+  const cleanAnswers = {};
+
+  const totalQuestions = mcqs.length;
+
+  mcqs.forEach((mcq) => {
+    const mcqIdStr = String(mcq._id);
+    const correctIndex = Number(mcq.correctIndex);
+
+    // Retrieve attempts for this MCQ if available
+    let rawAttempts = attemptHistory[mcqIdStr];
+    if (!rawAttempts && typeof attemptHistory.get === 'function') {
+      rawAttempts = attemptHistory.get(mcqIdStr);
+    }
+
+    let attempts = [];
+    let firstAttemptIndex = -1;
+    let firstAttemptCorrect = false;
+    let eventualSuccess = false;
+
+    if (Array.isArray(rawAttempts) && rawAttempts.length > 0) {
+      // Deduplicate rapid consecutive duplicate submissions on identical option or attempt number
+      const seen = new Set();
+      const deduped = [];
+      rawAttempts.forEach((a) => {
+        const selIdx = Number(a.selectedIndex);
+        const dedupeKey = `${a.attemptNumber ?? deduped.length + 1}_${selIdx}`;
+        if (!seen.has(dedupeKey)) {
+          seen.add(dedupeKey);
+          const isCorr = selIdx === correctIndex;
+          deduped.push({
+            attemptNumber: deduped.length + 1,
+            selectedIndex: selIdx,
+            isCorrect: isCorr,
+            timestamp: a.timestamp ? new Date(a.timestamp) : new Date(),
+          });
+        }
+      });
+      attempts = deduped;
+
+      if (attempts.length > 0) {
+        firstAttemptIndex = attempts[0].selectedIndex;
+        firstAttemptCorrect = attempts[0].isCorrect;
+        eventualSuccess = attempts.some((a) => a.isCorrect);
+      }
+    } else {
+      let ansVal = answers[mcqIdStr];
+      if (ansVal === undefined && typeof answers.get === 'function') {
+        ansVal = answers.get(mcqIdStr);
+      }
+      if (ansVal !== undefined && Number(ansVal) !== -1) {
+        firstAttemptIndex = Number(ansVal);
+        firstAttemptCorrect = firstAttemptIndex === correctIndex;
+        eventualSuccess = firstAttemptCorrect;
+        attempts = [
+          {
+            attemptNumber: 1,
+            selectedIndex: firstAttemptIndex,
+            isCorrect: firstAttemptCorrect,
+            timestamp: new Date(),
+          },
+        ];
+      }
+    }
+
+    if (attempts.length === 0 || firstAttemptIndex === -1) {
+      unansweredCount++;
+    } else if (firstAttemptCorrect) {
+      firstAttemptCorrectCount++;
+    } else {
+      firstAttemptIncorrectCount++;
+    }
+
+    if (eventualSuccess) {
+      eventualSuccessCount++;
+    }
+
+    if (firstAttemptIndex !== -1) {
+      cleanAnswers[mcqIdStr] = firstAttemptIndex;
+    }
+    cleanAttemptHistory[mcqIdStr] = attempts;
+
+    mcqResults.push({
+      mcqId: mcq._id,
+      question: mcq.question,
+      imageUrl: mcq.imageUrl,
+      options: mcq.options,
+      correctIndex,
+      selectedIndex: firstAttemptIndex,
+      isCorrect: firstAttemptCorrect,
+      firstGuessIndex: firstAttemptIndex,
+      firstGuessCorrect: firstAttemptCorrect,
+      eventualSuccess,
+      attempts,
+      explanation: mcq.explanation,
+      explanationImageUrl: mcq.explanationImageUrl,
+    });
+  });
+
+  const accuracyPercentage = Math.round((firstAttemptCorrectCount / (totalQuestions || 1)) * 100);
+
+  return {
+    totalQuestions,
+    score: firstAttemptCorrectCount,
+    percentage: accuracyPercentage,
+    firstAttemptStats: {
+      correctCount: firstAttemptCorrectCount,
+      incorrectCount: firstAttemptIncorrectCount,
+      unansweredCount,
+      accuracyPercentage,
+    },
+    eventualSuccessCount,
+    mcqResults,
+    cleanAnswers,
+    cleanAttemptHistory,
+  };
+}
+
+/**
  * Get a generated Custom Test session by ID
  */
 export const getCustomTest = async (req, res, next) => {
@@ -404,6 +533,9 @@ export const getCustomTest = async (req, res, next) => {
     res.json({
       ...test,
       mcqs: normalizedMcqs,
+      firstAttemptStats: test.firstAttemptStats,
+      eventualSuccessCount: test.eventualSuccessCount,
+      mcqResults: test.mcqResults,
     });
   } catch (err) {
     next(err);
@@ -417,7 +549,7 @@ export const submitCustomTest = async (req, res, next) => {
   try {
     const { testId } = req.params;
     const userId = req.user._id;
-    const { answers } = req.body; // { mcqId: selectedIndex }
+    const { answers, attemptHistory } = req.body;
 
     const test = await CustomTest.findOne({ _id: testId, student: userId }).populate('mcqs').exec();
 
@@ -425,48 +557,56 @@ export const submitCustomTest = async (req, res, next) => {
       return res.status(404).json({ message: 'Custom test session not found' });
     }
 
+    // Idempotency: If already completed, return existing results safely without throwing error
     if (test.status === 'completed') {
-      return res.status(400).json({ message: 'Test session has already been completed' });
+      const totalQuestions = (test.mcqs || []).length;
+      const score = test.score ?? test.firstAttemptStats?.correctCount ?? 0;
+      const percentage = test.firstAttemptStats?.accuracyPercentage ?? Math.round((score / (totalQuestions || 1)) * 100);
+
+      return res.json({
+        testId: test._id,
+        title: test.title,
+        totalQuestions,
+        score,
+        percentage,
+        firstAttemptStats: test.firstAttemptStats || {
+          correctCount: score,
+          incorrectCount: Math.max(0, totalQuestions - score),
+          unansweredCount: 0,
+          accuracyPercentage: percentage,
+        },
+        eventualSuccessCount: test.eventualSuccessCount ?? score,
+        completedAt: test.completedAt,
+        mcqResults: test.mcqResults && test.mcqResults.length > 0 ? test.mcqResults : [],
+      });
     }
 
-    const submittedAnswersMap = answers || {};
-    let correctCount = 0;
-    const mcqResults = [];
-
-    (test.mcqs || []).forEach((mcq) => {
-      const mcqIdStr = String(mcq._id);
-      const selectedIndex = submittedAnswersMap[mcqIdStr] !== undefined ? Number(submittedAnswersMap[mcqIdStr]) : -1;
-      const isCorrect = selectedIndex === mcq.correctIndex;
-
-      if (isCorrect) correctCount++;
-
-      mcqResults.push({
-        mcqId: mcq._id,
-        question: mcq.question,
-        imageUrl: mcq.imageUrl,
-        options: mcq.options,
-        correctIndex: mcq.correctIndex,
-        selectedIndex,
-        isCorrect,
-        explanation: mcq.explanation,
-        explanationImageUrl: mcq.explanationImageUrl,
-      });
+    const scoring = calculateGrandTestScoring({
+      mcqs: test.mcqs || [],
+      answers: answers || {},
+      attemptHistory: attemptHistory || {},
     });
 
     test.status = 'completed';
-    test.answers = submittedAnswersMap;
-    test.score = correctCount;
+    test.answers = scoring.cleanAnswers;
+    test.attemptHistory = scoring.cleanAttemptHistory;
+    test.score = scoring.score;
+    test.firstAttemptStats = scoring.firstAttemptStats;
+    test.eventualSuccessCount = scoring.eventualSuccessCount;
+    test.mcqResults = scoring.mcqResults;
     test.completedAt = new Date();
     await test.save();
 
     res.json({
       testId: test._id,
       title: test.title,
-      totalQuestions: test.mcqs.length,
-      score: correctCount,
-      percentage: Math.round((correctCount / (test.mcqs.length || 1)) * 100),
+      totalQuestions: scoring.totalQuestions,
+      score: scoring.score,
+      percentage: scoring.percentage,
+      firstAttemptStats: scoring.firstAttemptStats,
+      eventualSuccessCount: scoring.eventualSuccessCount,
       completedAt: test.completedAt,
-      mcqResults,
+      mcqResults: scoring.mcqResults,
     });
   } catch (err) {
     next(err);
