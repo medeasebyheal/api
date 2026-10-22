@@ -7,7 +7,7 @@ import * as admin from '../controllers/adminContentController.js';
 import * as analytics from '../controllers/adminAnalyticsController.js';
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
-const uploadPdf = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024 } });
+const uploadPdf = multer({ storage: multer.memoryStorage(), limits: { fileSize: 105 * 1024 * 1024 } });
 
 const router = Router();
 router.use(auth);

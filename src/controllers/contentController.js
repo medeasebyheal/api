@@ -11,6 +11,7 @@ import { User } from '../models/User.js';
 import { ProffStructure } from '../models/ProffStructure.js';
 import { Mcq } from '../models/Mcq.js';
 import { CompletedTopic } from '../models/CompletedTopic.js';
+import { UserPackage } from '../models/UserPackage.js';
 import mongoose from 'mongoose';
 import { canAccessTopic, canAccessTopicWithFreeTrial, canAccessModule } from '../utils/access.js';
 import { isMobileClient } from '../utils/clientPlatform.js';
@@ -44,14 +45,18 @@ export const listYearsWithModules = async (req, res, next) => {
       .sort({ createdAt: 1 })
       .lean();
 
-    const modulesByYear = {};
-
-    for (const m of modules) {
-      if (m.isProffBuster) {
-        if (!req.user) continue;
+    const modulesWithAccess = await Promise.all(
+      modules.map(async (m) => {
+        if (!m.isProffBuster) return m;
+        if (!req.user) return null;
         const access = await canAccessModule(req.user._id, m._id, m);
-        if (!access.allowed) continue;
-      }
+        return access.allowed ? m : null;
+      })
+    );
+
+    const modulesByYear = {};
+    for (const m of modulesWithAccess) {
+      if (!m) continue;
       const y = String(m.year);
       if (!modulesByYear[y]) modulesByYear[y] = [];
       modulesByYear[y].push(m);
@@ -62,6 +67,7 @@ export const listYearsWithModules = async (req, res, next) => {
       modules: modulesByYear[String(y._id)] || []
     }));
 
+    res.setHeader('Cache-Control', 'private, max-age=60, stale-while-revalidate=120');
     res.json(result);
   } catch (err) {
     next(err);
@@ -75,16 +81,18 @@ export const listModules = async (req, res, next) => {
       .select('_id name description imageUrl mobileImageUrl year isProffBuster')
       .lean();
 
-    const filteredModules = [];
-    for (const m of modules) {
-      if (m.isProffBuster) {
-        if (!req.user) continue;
-        const access = await canAccessModule(req.user._id, m._id, m);
-        if (!access.allowed) continue;
-      }
-      filteredModules.push(m);
-    }
+    const filteredModules = (
+      await Promise.all(
+        modules.map(async (m) => {
+          if (!m.isProffBuster) return m;
+          if (!req.user) return null;
+          const access = await canAccessModule(req.user._id, m._id, m);
+          return access.allowed ? m : null;
+        })
+      )
+    ).filter(Boolean);
 
+    res.setHeader('Cache-Control', 'private, max-age=60, stale-while-revalidate=120');
     res.json(filteredModules);
   } catch (err) {
     next(err);
@@ -133,6 +141,7 @@ export const listSubjects = async (req, res, next) => {
       .select('_id name imageUrl mobileImageUrl module')
       .lean();
 
+    res.setHeader('Cache-Control', 'private, max-age=60, stale-while-revalidate=120');
     res.json(subjects);
   } catch (err) {
     next(err);
@@ -196,7 +205,9 @@ export const listTopics = async (req, res, next) => {
       ospeCount: ospeCountMap[String(t._id)] || 0,
     }));
 
-    res.json({ topics: topicsWithCounts, page, limit, total, totalPages: Math.ceil(total / limit) });
+    const hasMore = page * limit < total;
+    res.setHeader('Cache-Control', 'private, max-age=60, stale-while-revalidate=120');
+    res.json({ topics: topicsWithCounts, page, limit, total, totalPages: Math.ceil(total / limit), hasMore });
   } catch (err) {
     next(err);
   }
@@ -364,9 +375,11 @@ export const listTopicResources = async (req, res, next) => {
     }
 
     const resources = await TopicResource.find(filter)
+      .select('_id topic subject type title url r2Key originalFileName fileSize contentType storageProvider mobileOnly createdAt')
       .sort({ createdAt: 1 })
       .lean();
 
+    res.setHeader('Cache-Control', 'private, max-age=60, stale-while-revalidate=120');
     res.json(resolvePdfResources(resources));
   } catch (err) {
     next(err);
@@ -385,9 +398,11 @@ export const listSubjectResources = async (req, res, next) => {
     }
 
     const resources = await SubjectResource.find(filter)
+      .select('_id subject type title url r2Key originalFileName fileSize contentType storageProvider mobileOnly createdAt')
       .sort({ createdAt: 1 })
       .lean();
 
+    res.setHeader('Cache-Control', 'private, max-age=60, stale-while-revalidate=120');
     res.json(resolvePdfResources(resources));
   } catch (err) {
     next(err);
@@ -406,9 +421,11 @@ export const listModuleResources = async (req, res, next) => {
     }
 
     const resources = await ModuleResource.find(filter)
+      .select('_id module type title url r2Key originalFileName fileSize contentType storageProvider mobileOnly createdAt')
       .sort({ createdAt: 1 })
       .lean();
 
+    res.setHeader('Cache-Control', 'private, max-age=60, stale-while-revalidate=120');
     res.json(resolvePdfResources(resources));
   } catch (err) {
     next(err);
@@ -418,9 +435,11 @@ export const listModuleResources = async (req, res, next) => {
 export const listSubjectOneShotLectures = async (req, res, next) => {
   try {
     const lectures = await OneShotLecture.find({ subject: req.params.subjectId })
+      .select('_id subject title youtubeUrl duration description createdAt')
       .sort({ createdAt: 1 })
       .lean();
 
+    res.setHeader('Cache-Control', 'private, max-age=60, stale-while-revalidate=120');
     res.json(lectures);
   } catch (err) {
     next(err);
@@ -443,6 +462,7 @@ export const listModuleOspesPublic = async (req, res, next) => {
       .sort({ createdAt: 1 })
       .lean();
 
+    res.setHeader('Cache-Control', 'private, max-age=60, stale-while-revalidate=120');
     res.json(ospes);
   } catch (err) {
     next(err);
@@ -456,6 +476,7 @@ export const listTopicOspesPublic = async (req, res, next) => {
       .sort({ createdAt: 1 })
       .lean();
 
+    res.setHeader('Cache-Control', 'private, max-age=60, stale-while-revalidate=120');
     res.json(ospes);
   } catch (err) {
     next(err);
