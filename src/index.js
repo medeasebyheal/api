@@ -184,11 +184,12 @@ app.use((req, res, next) => {
     const { method, originalUrl } = req;
     const { statusCode } = res;
     const msg = `${method} ${originalUrl} ${statusCode} - ${duration}ms`;
+    const errDetail = res.locals._errorMessage ? ` | Error: ${res.locals._errorMessage}` : '';
 
     if (statusCode >= 500) {
-      console.error(`[REQUEST FAIL] ${msg}`);
+      console.error(`[REQUEST FAIL] ${msg}${errDetail}`);
     } else if (statusCode >= 400) {
-      console.warn(`[REQUEST WARN] ${msg}`);
+      console.warn(`[REQUEST WARN] ${msg}${errDetail}`);
     } else {
       console.log(`[REQUEST OK]   ${msg}`);
     }
@@ -245,6 +246,7 @@ app.use((err, req, res, _next) => {
     res.setHeader('Vary', 'Origin');
   }
   const status = err.status || err.statusCode || 500;
+  res.locals._errorMessage = err.message || 'Server error';
   console.error('[API Error]', err.message || err);
   res.status(status).json({ message: err.message || 'Server error' });
 });
