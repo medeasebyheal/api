@@ -176,6 +176,26 @@ app.set('etag', false);
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ limit: '10mb', extended: true }));
 
+// ── Request logger ───────────────────────────────────────────────────────
+app.use((req, res, next) => {
+  const start = Date.now();
+  res.on('finish', () => {
+    const duration = Date.now() - start;
+    const { method, originalUrl } = req;
+    const { statusCode } = res;
+    const msg = `${method} ${originalUrl} ${statusCode} - ${duration}ms`;
+
+    if (statusCode >= 500) {
+      console.error(`[REQUEST FAIL] ${msg}`);
+    } else if (statusCode >= 400) {
+      console.warn(`[REQUEST WARN] ${msg}`);
+    } else {
+      console.log(`[REQUEST OK]   ${msg}`);
+    }
+  });
+  next();
+});
+
 // ── Keepalive / health-check endpoint (no DB needed) ─────────────────────
 app.get('/api/ping', (_req, res) => {
   res.json({ status: 'ok', timestamp: Date.now() });
