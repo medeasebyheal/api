@@ -68,7 +68,10 @@ const allowedOrigins = [
   'https://medease-ui.medeasebyheal.workers.dev',
   'https://www.medease-ui.medeasebyheal.workers.dev',
   'https://www.medeasebyheal.workers.dev',
-  'https://www.api.medeasebyheal.workers.dev'
+  'https://www.api.medeasebyheal.workers.dev',
+  'https://core.medeasebyheal.com',
+  'https://www.core.medeasebyheal.com'
+
 
 ].map(normalizeOrigin);
 
