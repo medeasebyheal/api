@@ -26,6 +26,11 @@ export const create = async (req, res, next) => {
     const pkg = await Package.findById(packageId);
     if (!pkg || pkg.isActive === false) return res.status(404).json({ message: 'Package not found or inactive' });
 
+    const userProgId = req.user?.program?._id || req.user?.program || req.user?.academicDetails?.programId;
+    if (userProgId && pkg.program && String(pkg.program) !== String(userProgId)) {
+      return res.status(400).json({ message: 'This package does not belong to your academic program.' });
+    }
+
     if (pkg.year != null) {
       const existingPackages = await UserPackage.find({ user: req.user._id, status: 'active' }).populate('package').lean();
 
@@ -36,6 +41,7 @@ export const create = async (req, res, next) => {
         const existingYear = ex.package.year;
 
         if (existingYear !== pkg.year) continue;
+        if (ex.package.program && pkg.program && String(ex.package.program) !== String(pkg.program)) continue;
 
         if (existingType === pkg.type) {
           return res.status(400).json({ message: 'You already have this package active.' });
@@ -196,6 +202,10 @@ export const verify = async (req, res, next) => {
 
     if (status === 'approved') {
       const pkg = payment.package;
+      const userProgId = payment.user?.program?._id || payment.user?.program || payment.user?.academicDetails?.programId;
+      if (userProgId && pkg?.program && String(pkg.program) !== String(userProgId)) {
+        return res.status(400).json({ message: 'Package does not match the user academic program.' });
+      }
 
       if (pkg?.year != null) {
         const existingPackages = await UserPackage.find({ user: payment.user._id, status: 'active' }).populate('package').lean();

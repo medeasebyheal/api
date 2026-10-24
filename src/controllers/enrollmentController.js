@@ -232,7 +232,7 @@ export const getEnrollmentStudents = async (req, res, next) => {
       );
 
       const collegeName = s.college || s.academicDetails?.institution || s.university || '—';
-      const programName = s.academicDetails?.program || 'MBBS';
+      const programName = s.program?.name || s.academicDetails?.program || '—';
 
       return {
         ...s,

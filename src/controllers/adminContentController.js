@@ -147,7 +147,15 @@ export const deleteYear = async (req, res, next) => {
 // Modules
 export const listModules = async (req, res, next) => {
   try {
-    const modules = await Module.find({ year: req.params.yearId }).sort({ createdAt: 1 }).lean();
+    const filter = { year: req.params.yearId };
+    if (req.query.programId) {
+      filter.program = req.query.programId;
+    }
+    const modules = await Module.find(filter)
+      .sort({ createdAt: 1 })
+      .populate('program', 'name')
+      .populate('year', 'name program')
+      .lean();
     res.json(modules);
   } catch (err) {
     next(err);
@@ -155,7 +163,23 @@ export const listModules = async (req, res, next) => {
 };
 export const createModule = async (req, res, next) => {
   try {
-    const mod = await Module.create({ ...req.body, year: req.params.yearId });
+    const yearId = req.params.yearId || req.body.year;
+    if (!yearId) {
+      return res.status(400).json({ message: 'Year is required to create a module' });
+    }
+    const yearDoc = await Year.findById(yearId).lean();
+    if (!yearDoc) {
+      return res.status(404).json({ message: 'Year not found' });
+    }
+    const yearProgramId = yearDoc.program ? yearDoc.program.toString() : null;
+    if (req.body.program && yearProgramId && String(req.body.program) !== yearProgramId) {
+      return res.status(400).json({ message: "Module program does not match the selected year's program" });
+    }
+    const mod = await Module.create({
+      ...req.body,
+      year: yearId,
+      program: yearProgramId || req.body.program,
+    });
     res.status(201).json(mod);
   } catch (err) {
     next(err);
@@ -163,8 +187,24 @@ export const createModule = async (req, res, next) => {
 };
 export const updateModule = async (req, res, next) => {
   try {
+    const existingMod = await Module.findById(req.params.id);
+    if (!existingMod) return res.status(404).json({ message: 'Module not found' });
+
+    if (req.body.year && String(req.body.year) !== String(existingMod.year)) {
+      const newYear = await Year.findById(req.body.year).lean();
+      if (!newYear) return res.status(400).json({ message: 'Target year not found' });
+      if (existingMod.program && newYear.program && String(existingMod.program) !== String(newYear.program)) {
+        return res.status(400).json({ message: 'Cannot move module to a year belonging to a different academic program' });
+      }
+      req.body.program = newYear.program || existingMod.program;
+    } else if (req.body.program && existingMod.program && String(req.body.program) !== String(existingMod.program)) {
+      const currentYear = await Year.findById(existingMod.year).lean();
+      if (currentYear?.program && String(currentYear.program) !== String(req.body.program)) {
+        return res.status(400).json({ message: 'Module program cannot be changed independently of its year' });
+      }
+    }
+
     const mod = await Module.findByIdAndUpdate(req.params.id, req.body, { new: true });
-    if (!mod) return res.status(404).json({ message: 'Module not found' });
     res.json(mod);
   } catch (err) {
     next(err);
@@ -182,9 +222,21 @@ export const deleteModule = async (req, res, next) => {
 };
 export const listAllModules = async (req, res, next) => {
   try {
-    const modules = await Module.find()
+    const filter = { deleted: { $ne: true } };
+    if (req.query.programId) {
+      filter.program = req.query.programId;
+    }
+    if (req.query.yearId) {
+      filter.year = req.query.yearId;
+    }
+    if (req.query.search || req.query.q) {
+      const q = (req.query.search || req.query.q).trim();
+      if (q) filter.name = new RegExp(q, 'i');
+    }
+    const modules = await Module.find(filter)
       .sort({ createdAt: 1 })
-      .populate('year', 'name')
+      .populate('year', 'name program')
+      .populate('program', 'name')
       .populate('subjectIds', 'name')
       .lean();
     res.json(modules);
@@ -298,9 +350,21 @@ export const deleteSubject = async (req, res, next) => {
 };
 export const listAllSubjects = async (req, res, next) => {
   try {
-    const subjects = await Subject.find()
+    const filter = {};
+    if (req.query.programId) {
+      const modIds = await Module.find({ program: req.query.programId }).distinct('_id');
+      filter.module = { $in: modIds };
+    }
+    const subjects = await Subject.find(filter)
       .sort({ createdAt: 1 })
-      .populate({ path: 'module', select: 'name year', populate: { path: 'year', select: 'name _id' } })
+      .populate({
+        path: 'module',
+        select: 'name year program',
+        populate: [
+          { path: 'year', select: 'name _id program', populate: { path: 'program', select: 'name' } },
+          { path: 'program', select: 'name' },
+        ],
+      })
       .lean();
     res.json(subjects);
   } catch (err) {
@@ -397,9 +461,26 @@ export const deleteTopic = async (req, res, next) => {
 };
 export const listAllTopics = async (req, res, next) => {
   try {
-    const topics = await Topic.find()
+    const filter = {};
+    if (req.query.programId) {
+      const modIds = await Module.find({ program: req.query.programId }).distinct('_id');
+      const subIds = await Subject.find({ module: { $in: modIds } }).distinct('_id');
+      filter.subject = { $in: subIds };
+    }
+    const topics = await Topic.find(filter)
       .sort({ createdAt: 1 })
-      .populate({ path: 'subject', select: 'name module', populate: { path: 'module', select: 'name year', populate: { path: 'year', select: 'name _id' } } })
+      .populate({
+        path: 'subject',
+        select: 'name module',
+        populate: {
+          path: 'module',
+          select: 'name year program',
+          populate: [
+            { path: 'year', select: 'name _id program', populate: { path: 'program', select: 'name' } },
+            { path: 'program', select: 'name' },
+          ],
+        },
+      })
       .lean();
     const topicIds = topics.map((t) => t._id);
     if (topicIds.length > 0) {
@@ -1831,7 +1912,15 @@ export const upsertProffOtherSubjectOspe = async (req, res, next) => {
 // Admin packages
 export const listPackagesAdmin = async (req, res, next) => {
   try {
-    const packages = await Package.find().sort({ year: 1, part: 1 }).populate('moduleIds').lean();
+    const filter = {};
+    if (req.query.programId) {
+      filter.program = req.query.programId;
+    }
+    const packages = await Package.find(filter)
+      .sort({ year: 1, part: 1 })
+      .populate('program', 'name')
+      .populate('moduleIds')
+      .lean();
     res.json(packages);
   } catch (err) {
     next(err);
@@ -1839,6 +1928,43 @@ export const listPackagesAdmin = async (req, res, next) => {
 };
 export const createPackage = async (req, res, next) => {
   try {
+    let programId = req.body.program;
+    if (!programId && Array.isArray(req.body.moduleIds) && req.body.moduleIds.length > 0) {
+      const firstMod = await Module.findById(req.body.moduleIds[0]).select('program year').lean();
+      if (firstMod?.program) {
+        programId = firstMod.program;
+      } else if (firstMod?.year) {
+        const yDoc = await Year.findById(firstMod.year).select('program').lean();
+        if (yDoc?.program) programId = yDoc.program;
+      }
+      req.body.program = programId;
+    }
+
+    if (!programId) {
+      return res.status(400).json({ message: 'Program is required for creating a package' });
+    }
+
+    const programDoc = await Program.findById(programId).lean();
+    if (!programDoc || programDoc.deleted) {
+      return res.status(400).json({ message: 'Invalid or deleted academic program' });
+    }
+
+    if (Array.isArray(req.body.moduleIds) && req.body.moduleIds.length > 0) {
+      const modules = await Module.find({ _id: { $in: req.body.moduleIds } }).select('name program year').lean();
+      for (const m of modules) {
+        let mProg = m.program ? m.program.toString() : null;
+        if (!mProg && m.year) {
+          const y = await Year.findById(m.year).select('program').lean();
+          if (y?.program) mProg = y.program.toString();
+        }
+        if (mProg && mProg !== programId.toString()) {
+          return res.status(400).json({
+            message: `Module "${m.name}" belongs to a different academic program and cannot be added to this package.`,
+          });
+        }
+      }
+    }
+
     const pkg = await Package.create(req.body);
     res.status(201).json(pkg);
   } catch (err) {
@@ -1847,8 +1973,35 @@ export const createPackage = async (req, res, next) => {
 };
 export const updatePackage = async (req, res, next) => {
   try {
+    const existingPkg = await Package.findById(req.params.id);
+    if (!existingPkg) return res.status(404).json({ message: 'Package not found' });
+
+    const targetProgram = req.body.program || existingPkg.program;
+    if (req.body.program && String(req.body.program) !== String(existingPkg.program)) {
+      const programDoc = await Program.findById(req.body.program).lean();
+      if (!programDoc || programDoc.deleted) {
+        return res.status(400).json({ message: 'Invalid or deleted academic program' });
+      }
+    }
+
+    const targetModuleIds = req.body.moduleIds !== undefined ? req.body.moduleIds : existingPkg.moduleIds;
+    if (Array.isArray(targetModuleIds) && targetModuleIds.length > 0 && targetProgram) {
+      const modules = await Module.find({ _id: { $in: targetModuleIds } }).select('name program year').lean();
+      for (const m of modules) {
+        let mProg = m.program ? m.program.toString() : null;
+        if (!mProg && m.year) {
+          const y = await Year.findById(m.year).select('program').lean();
+          if (y?.program) mProg = y.program.toString();
+        }
+        if (mProg && mProg !== targetProgram.toString()) {
+          return res.status(400).json({
+            message: `Module "${m.name}" belongs to a different academic program and cannot be added to this package.`,
+          });
+        }
+      }
+    }
+
     const pkg = await Package.findByIdAndUpdate(req.params.id, req.body, { new: true });
-    if (!pkg) return res.status(404).json({ message: 'Package not found' });
     res.json(pkg);
   } catch (err) {
     next(err);

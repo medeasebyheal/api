@@ -22,11 +22,14 @@ const userSchema = new mongoose.Schema(
     avatarUrl: { type: String, trim: true },
     university: { type: String, trim: true },
     college: { type: String, trim: true },
+    program: { type: mongoose.Schema.Types.ObjectId, ref: 'Program', default: null, index: true },
     academicDetails: {
       institution: String,
       year: Number,
       rollNumber: String,
       batch: String,
+      program: { type: String, trim: true },
+      programId: { type: mongoose.Schema.Types.ObjectId, ref: 'Program', default: null, index: true },
     },
     // Study streak tracking
     studyStreakDays: { type: Number, default: 0 },

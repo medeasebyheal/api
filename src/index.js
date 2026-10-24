@@ -25,6 +25,8 @@ import founderPostRoutes from './routes/founderPostRoutes.js';
 import appVersionRoutes from './routes/appVersionRoutes.js';
 import { checkAppVersion } from './middleware/checkAppVersion.js';
 
+import { listPublicPrograms } from './controllers/contentController.js';
+
 const app = express();
 const PORT = process.env.PORT || 5000;
 
@@ -214,6 +216,7 @@ app.use(async (req, _res, next) => {
   }
 });
 
+app.get('/api/programs', listPublicPrograms);
 app.use('/api/auth', authRoutes);
 app.use('/api/users', usersRoutes);
 app.use('/api/payments', paymentsRoutes);

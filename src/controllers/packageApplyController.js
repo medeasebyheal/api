@@ -24,8 +24,9 @@ export const apply = async (req, res, next) => {
         const existingType = ex.package.type;
         const existingYear = ex.package.year;
 
-        // Only consider packages for the same year
+        // Only consider packages for the same year and academic program
         if (existingYear !== pkg.year) continue;
+        if (ex.package.program && pkg.program && String(ex.package.program) !== String(pkg.program)) continue;
 
         // Duplicate exact package (same type & year)
         if (existingType === pkg.type) {

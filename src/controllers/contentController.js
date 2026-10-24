@@ -1,5 +1,6 @@
 import { Year } from '../models/Year.js';
 import { Module } from '../models/Module.js';
+import { Program } from '../models/Program.js';
 import { Subject } from '../models/Subject.js';
 import { Topic } from '../models/Topic.js';
 import { TopicResource } from '../models/TopicResource.js';
@@ -17,6 +18,28 @@ import { canAccessTopic, canAccessTopicWithFreeTrial, canAccessModule } from '..
 import { isMobileClient } from '../utils/clientPlatform.js';
 import { resolvePdfResources } from '../utils/pdfUrl.js';
 
+const resolveProgramId = async (req) => {
+  if (req.query?.programId) return req.query.programId;
+  if (req.query?.program) {
+    const escaped = String(req.query.program).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const p = await Program.findOne({ name: new RegExp(`^${escaped}$`, 'i'), deleted: { $ne: true } }).lean();
+    if (p) return p._id;
+  }
+  const userProg = req.user?.program;
+  if (userProg) {
+    return userProg._id || userProg;
+  }
+  if (req.user?.academicDetails?.programId) {
+    return req.user.academicDetails.programId;
+  }
+  if (req.user?.academicDetails?.program) {
+    const escaped = String(req.user.academicDetails.program).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const p = await Program.findOne({ name: new RegExp(`^${escaped}$`, 'i'), deleted: { $ne: true } }).lean();
+    if (p) return p._id;
+  }
+  return null;
+};
+
 export const listProff = async (req, res, next) => {
   try {
     const list = await ProffStructure.find();
@@ -28,7 +51,20 @@ export const listProff = async (req, res, next) => {
 
 export const listYears = async (req, res, next) => {
   try {
-    const years = await Year.find().sort({ order: 1, createdAt: 1 }).select('_id name order').lean();
+    const filter = { deleted: { $ne: true } };
+    const programId = await resolveProgramId(req);
+    if (programId) {
+      filter.program = programId;
+    } else if (req.query.allPrograms !== 'true') {
+      const defaultProg = await Program.findOne({ deleted: { $ne: true } }).sort({ createdAt: 1 }).lean();
+      if (defaultProg) filter.program = defaultProg._id;
+    }
+
+    const years = await Year.find(filter)
+      .sort({ order: 1, createdAt: 1 })
+      .select('_id name order program')
+      .populate('program', 'name')
+      .lean();
     res.json(years);
   } catch (err) {
     next(err);
@@ -37,12 +73,31 @@ export const listYears = async (req, res, next) => {
 
 export const listYearsWithModules = async (req, res, next) => {
   try {
-    const years = await Year.find().sort({ order: 1, createdAt: 1 }).select('_id name order').lean();
+    const filter = { deleted: { $ne: true } };
+    const programId = await resolveProgramId(req);
+    if (programId) {
+      filter.program = programId;
+    } else if (req.query.allPrograms !== 'true') {
+      const defaultProg = await Program.findOne({ deleted: { $ne: true } }).sort({ createdAt: 1 }).lean();
+      if (defaultProg) filter.program = defaultProg._id;
+    }
+
+    const years = await Year.find(filter)
+      .sort({ order: 1, createdAt: 1 })
+      .select('_id name order program')
+      .populate('program', 'name')
+      .lean();
     const yearIds = years.map((y) => y._id);
 
-    const modules = await Module.find({ year: { $in: yearIds } })
-      .select('_id name description imageUrl mobileImageUrl year isProffBuster')
+    const moduleFilter = { year: { $in: yearIds }, deleted: { $ne: true } };
+    if (filter.program) {
+      moduleFilter.program = filter.program;
+    }
+
+    const modules = await Module.find(moduleFilter)
+      .select('_id name description imageUrl mobileImageUrl year program isProffBuster universityType')
       .sort({ createdAt: 1 })
+      .populate('program', 'name')
       .lean();
 
     const modulesWithAccess = await Promise.all(
@@ -76,9 +131,16 @@ export const listYearsWithModules = async (req, res, next) => {
 
 export const listModules = async (req, res, next) => {
   try {
-    const modules = await Module.find({ year: req.params.yearId })
+    const filter = { year: req.params.yearId, deleted: { $ne: true } };
+    const programId = await resolveProgramId(req);
+    if (programId) {
+      filter.program = programId;
+    }
+
+    const modules = await Module.find(filter)
       .sort({ createdAt: 1 })
-      .select('_id name description imageUrl mobileImageUrl year isProffBuster')
+      .select('_id name description imageUrl mobileImageUrl year program isProffBuster universityType')
+      .populate('program', 'name')
       .lean();
 
     const filteredModules = (
@@ -530,6 +592,22 @@ export const toggleTopicCompletion = async (req, res, next) => {
     });
 
     res.json({ completed: true, topicId });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const listPublicPrograms = async (req, res, next) => {
+  try {
+    const filter = { deleted: { $ne: true } };
+    if (req.query.activeOnly !== 'false') {
+      filter.isActive = { $ne: false };
+    }
+    const programs = await Program.find(filter)
+      .sort({ createdAt: 1 })
+      .select('_id name code description isActive')
+      .lean();
+    res.json(programs);
   } catch (err) {
     next(err);
   }

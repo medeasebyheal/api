@@ -50,6 +50,8 @@ router.post(
       }
       return true;
     }),
+    body('programId').optional({ nullable: true }).trim(),
+    body('program').optional({ nullable: true }).trim(),
   ],
   validate,
   register
@@ -70,6 +72,8 @@ router.post(
       }
       return true;
     }),
+    body('programId').optional({ nullable: true }).trim(),
+    body('program').optional({ nullable: true }).trim(),
   ],
   validate,
   verifyOtp

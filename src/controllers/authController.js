@@ -21,12 +21,29 @@ import { Payment } from '../models/Payment.js';
 import { TopicAttempt } from '../models/TopicAttempt.js';
 import { sendPasswordResetEmail } from '../utils/email.js';
 import { getReviewerEmail } from '../utils/access.js';
+import mongoose from 'mongoose';
+import { Program } from '../models/Program.js';
 import {
   activateUserTrial,
   parseAcademicYear,
   getUserFreeTrialStatus,
   getEligibleTrialModuleForYear,
 } from '../config/freeTrial.js';
+
+export const validateAndResolveProgram = async (programIdOrName) => {
+  if (!programIdOrName) return null;
+  const val = String(programIdOrName).trim();
+  if (mongoose.Types.ObjectId.isValid(val)) {
+    const byId = await Program.findOne({ _id: val, deleted: { $ne: true } });
+    if (byId) return byId;
+  }
+  const escaped = val.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const byName = await Program.findOne({
+    name: new RegExp(`^${escaped}$`, 'i'),
+    deleted: { $ne: true },
+  });
+  return byName || null;
+};
 
 const signToken = (userId, sid) =>
   jwt.sign(sid ? { userId, sid } : { userId }, process.env.JWT_SECRET, { expiresIn: process.env.JWT_EXPIRES_IN || '7d' });
@@ -42,7 +59,7 @@ function generateOtp(length = 6) {
 
 export const register = async (req, res, next) => {
   try {
-    const { name, email, password, contact, university, college, academicYear, year, academicDetails } = req.body;
+    const { name, email, password, contact, university, college, academicYear, year, academicDetails, programId, program } = req.body;
     // basic server-side validation
     if (!name || !String(name).trim()) return res.status(400).json({ message: 'Full name is required' });
     if (!email || !/^\S+@\S+\.\S+$/.test(email)) return res.status(400).json({ message: 'A valid email is required' });
@@ -52,6 +69,16 @@ export const register = async (req, res, next) => {
     if (!parsedYear || parsedYear < 1 || parsedYear > 5) {
       return res.status(400).json({ message: 'A valid academic year (First Year, Second Year, Third Year, Fourth Year, or Fifth Year) is required' });
     }
+
+    const programIdentifier = programId || program || academicDetails?.programId || academicDetails?.program;
+    if (!programIdentifier) {
+      return res.status(400).json({ message: 'Academic program selection is required' });
+    }
+    const programDoc = await validateAndResolveProgram(programIdentifier);
+    if (!programDoc || programDoc.isActive === false) {
+      return res.status(400).json({ message: 'The selected academic program is invalid or unavailable' });
+    }
+
     const existing = await User.findOne({ email });
     if (existing) {
       return res.status(400).json({ message: 'Email already registered' });
@@ -80,7 +107,7 @@ export const register = async (req, res, next) => {
 
 export const verifyOtp = async (req, res, next) => {
   try {
-    const { email, otp, name, password, contact, university, college, academicYear, year, academicDetails } = req.body;
+    const { email, otp, name, password, contact, university, college, academicYear, year, academicDetails, programId, program } = req.body;
     if (!email || !otp) {
       return res.status(400).json({ message: 'Email and verification code are required' });
     }
@@ -103,9 +130,20 @@ export const verifyOtp = async (req, res, next) => {
       return res.status(400).json({ message: 'A valid academic year (First Year, Second Year, Third Year, Fourth Year, or Fifth Year) is required' });
     }
 
+    const programIdentifier = programId || program || academicDetails?.programId || academicDetails?.program;
+    if (!programIdentifier) {
+      return res.status(400).json({ message: 'Academic program selection is required' });
+    }
+    const programDoc = await validateAndResolveProgram(programIdentifier);
+    if (!programDoc || programDoc.isActive === false) {
+      return res.status(400).json({ message: 'The selected academic program is invalid or unavailable' });
+    }
+
     const mergedAcademicDetails = {
       ...(academicDetails || {}),
       year: parsedYear,
+      program: programDoc.name,
+      programId: programDoc._id,
     };
 
     const user = await User.create({
@@ -115,6 +153,7 @@ export const verifyOtp = async (req, res, next) => {
       contact: contact || '',
       university,
       college,
+      program: programDoc._id,
       academicDetails: mergedAcademicDetails,
       role: 'student',
       isVerified: true,
@@ -139,12 +178,12 @@ export const verifyOtp = async (req, res, next) => {
     // create a session for the newly registered student
     const session = await Session.create({
       user: user._id,
-      userAgent: req.headers['user-agent'] || '',
-      ip: req.ip,
+      userAgent: (req.headers && req.headers['user-agent']) || '',
+      ip: req.ip || '',
     });
     const token = signToken(user._id, session._id);
     const [u, packages] = await Promise.all([
-      User.findById(user._id).select('-password').lean(),
+      User.findById(user._id).populate('program', 'name code').select('-password').lean(),
       UserPackage.find({ user: user._id, status: 'active' }).populate('package').lean(),
     ]);
 
@@ -238,6 +277,8 @@ export const login = async (req, res, next) => {
       UserPackage.find({ user: user._id, status: 'active' }).populate('package').lean(),
     ]);
 
+    await user.populate('program', 'name code');
+
     const token = signToken(user._id, session._id);
     const uObj = user.toObject ? user.toObject() : user;
     delete uObj.password;
@@ -260,7 +301,7 @@ export const verifyLogin2FA = async (req, res, next) => {
     }
 
     const [user, record] = await Promise.all([
-      User.findOne({ email }),
+      User.findOne({ email }).populate('program', 'name code'),
       OtpVerification.findOne({ email, otp })
     ]);
 
@@ -340,7 +381,7 @@ export const refreshToken = async (req, res, next) => {
     }
 
     const [user, session] = await Promise.all([
-      User.findById(decoded.userId).select('-password').lean(),
+      User.findById(decoded.userId).populate('program', 'name code').select('-password').lean(),
       Session.findById(decoded.sid).lean().catch(() => null),
     ]);
 
@@ -446,11 +487,12 @@ export const resetPassword = async (req, res, next) => {
 
 export const me = async (req, res, next) => {
   try {
-    const packages = await UserPackage.find({ user: req.user._id, status: 'active' })
-      .populate('package')
-      .lean();
+    const [userDoc, packages] = await Promise.all([
+      User.findById(req.user._id).populate('program', 'name code').select('-password').lean(),
+      UserPackage.find({ user: req.user._id, status: 'active' }).populate('package').lean(),
+    ]);
     const cleanPackages = (packages || []).filter((up) => up && up.package);
-    const userObj = { ...(req.user.toObject ? req.user.toObject() : req.user), packages: cleanPackages };
+    const userObj = { ...(userDoc || req.user), packages: cleanPackages };
     userObj.eligibleFreeTrial = getEligibleTrialModuleForYear(userObj.academicDetails?.year);
     // Always return fresh user data for /me to avoid 304 Not Modified for critical endpoints
     // and prevent stale cached responses in clients.
@@ -514,12 +556,33 @@ export const pingStreak = async (req, res, next) => {
 
 export const updateProfile = async (req, res, next) => {
   try {
-    const { name, contact, university, college, academicDetails } = req.body;
+    const { name, contact, university, college, academicDetails, programId, program } = req.body;
+    const updateData = {};
+    if (name !== undefined) updateData.name = name;
+    if (contact !== undefined) updateData.contact = contact;
+    if (university !== undefined) updateData.university = university;
+    if (college !== undefined) updateData.college = college;
+
+    const mergedAcademic = { ...(req.user?.academicDetails || {}), ...(academicDetails || {}) };
+
+    const progInput = programId || program || academicDetails?.programId || academicDetails?.program;
+    if (progInput) {
+      const progDoc = await validateAndResolveProgram(progInput);
+      if (!progDoc || progDoc.isActive === false) {
+        return res.status(400).json({ message: 'The selected academic program is invalid or unavailable' });
+      }
+      updateData.program = progDoc._id;
+      mergedAcademic.program = progDoc.name;
+      mergedAcademic.programId = progDoc._id;
+    }
+
+    updateData.academicDetails = mergedAcademic;
+
     const user = await User.findByIdAndUpdate(
       req.user._id,
-      { name, contact, university, college, academicDetails },
+      updateData,
       { new: true, runValidators: true }
-    ).select('-password');
+    ).populate('program', 'name code').select('-password');
     if (!user) return res.status(404).json({ message: 'User not found' });
 
     // Note: Academic-year changes DO NOT automatically activate new trials or reset existing trials.

@@ -18,7 +18,7 @@ export const auth = async (req, res, next) => {
 
     // Fetch user and session in parallel using lean queries
     const [user, session] = await Promise.all([
-      User.findById(decoded.userId).select('-password').lean(),
+      User.findById(decoded.userId).populate('program', 'name code').select('-password').lean(),
       Session.findById(decoded.sid).lean().catch(() => null)
     ]);
 

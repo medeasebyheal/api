@@ -7,6 +7,7 @@ import { Module } from '../models/Module.js';
 import { Year } from '../models/Year.js';
 import { Plan } from '../models/Plan.js';
 import { Package } from '../models/Package.js';
+import { Program } from '../models/Program.js';
 import { parseAcademicYear, isFreeTrialPackage, isConfiguredTrialModule } from '../config/freeTrial.js';
 
 export const isDev = () => Boolean(
@@ -181,8 +182,8 @@ export async function canAccessModule(userId, moduleId, moduleDocParam = null) {
 
   let mod = moduleDocParam;
   const hasPopulatedYear = Boolean(mod && mod.year && typeof mod.year === 'object' && (mod.year.name || typeof mod.year.order === 'number'));
-  if (!hasPopulatedYear) {
-    mod = await Module.findById(modIdStr).populate('year').lean().catch(() => null);
+  if (!hasPopulatedYear || !mod.program) {
+    mod = await Module.findById(modIdStr).populate('year').populate('program').lean().catch(() => null);
   }
   if (!mod) return { allowed: false, reason: 'Module not found' };
 
@@ -209,6 +210,13 @@ export async function canAccessModule(userId, moduleId, moduleDocParam = null) {
   for (const up of userPackages) {
     const pkg = up.package;
     if (!pkg) continue;
+
+    // Enforce program-level isolation: a package cannot grant access across programs
+    const pkgProgStr = pkg.program ? pkg.program.toString() : null;
+    const modProgStr = mod.program ? (mod.program._id || mod.program).toString() : null;
+    if (pkgProgStr && modProgStr && pkgProgStr !== modProgStr) {
+      continue;
+    }
 
     const isTrialPkg = isFreeTrialPackage(pkg);
     const hasModuleInPkg = Array.isArray(pkg.moduleIds) && pkg.moduleIds.some((m) => (m?._id || m)?.toString() === modIdStr);

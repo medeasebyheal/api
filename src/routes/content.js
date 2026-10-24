@@ -23,6 +23,7 @@ import {
   checkModuleAccess,
   getSubjectCompletedTopics,
   toggleTopicCompletion,
+  listPublicPrograms,
 } from '../controllers/contentController.js';
 import { listBySubject } from '../controllers/mcqController.js';
 
@@ -30,10 +31,9 @@ const router = Router();
 
 router.use(publicApiLimiter);
 
-
-
-router.get('/proff', listProff);
-router.get('/years', listYears);
+router.get('/programs', listPublicPrograms);
+router.get('/proff', optionalAuth, listProff);
+router.get('/years', optionalAuth, listYears);
 router.get('/years-with-modules', optionalAuth, listYearsWithModules);
 router.get('/years/:yearId/modules', optionalAuth, listModules);
 router.get('/modules/:moduleId', optionalAuth, getModule);

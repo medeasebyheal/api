@@ -33,9 +33,34 @@ const packageSchema = new mongoose.Schema(
     price: { type: Number, default: 0 },
     description: { type: String, default: '' },
     isActive: { type: Boolean, default: true },
+    program: { type: mongoose.Schema.Types.ObjectId, ref: 'Program', index: true },
   },
   { timestamps: true }
 );
 softDelete(packageSchema);
+
+// Auto-derive program from first module in moduleIds if not explicitly provided
+packageSchema.pre('save', async function (next) {
+  if (!this.program && Array.isArray(this.moduleIds) && this.moduleIds.length > 0) {
+    try {
+      const Module = mongoose.model('Module');
+      const firstMod = await Module.findById(this.moduleIds[0]).select('program year').lean();
+      if (firstMod?.program) {
+        this.program = firstMod.program;
+      } else if (firstMod?.year) {
+        const Year = mongoose.model('Year');
+        const yearDoc = await Year.findById(firstMod.year).select('program').lean();
+        if (yearDoc?.program) {
+          this.program = yearDoc.program;
+        }
+      }
+    } catch (_) {}
+  }
+  next();
+});
+
+// indexes
+packageSchema.index({ program: 1, isActive: 1 });
+packageSchema.index({ program: 1, year: 1 });
 
 export const Package = mongoose.model('Package', packageSchema);
