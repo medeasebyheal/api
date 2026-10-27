@@ -72,7 +72,6 @@ const allowedOrigins = [
   'https://core.medeasebyheal.com',
   'https://www.core.medeasebyheal.com'
 
-
 ].map(normalizeOrigin);
 
 // Check whether an incoming origin is allowed
