@@ -54,9 +54,19 @@ export const checkAppVersion = async (req, res, next) => {
       return next();
     }
 
+    const isEnforced = Boolean(policy.enforceUpdate ?? policy.forceUpdate);
+    if (!isEnforced) {
+      // Mandatory updates are disabled by administrator; allow normal navigation
+      return next();
+    }
+
+    const minVersion = policy.minimumRequiredVersion || policy.minimumSupportedVersion;
     let isOutdated = false;
 
     if (appPlatform === 'android') {
+      if (appVersion && minVersion && compareSemver(appVersion, minVersion) < 0) {
+        isOutdated = true;
+      }
       const installedCode = parseInt(appBuild, 10);
       if (Number.isFinite(installedCode) && policy.minimumSupportedVersionCode) {
         if (installedCode < policy.minimumSupportedVersionCode) {
@@ -64,10 +74,8 @@ export const checkAppVersion = async (req, res, next) => {
         }
       }
     } else if (appPlatform === 'ios') {
-      if (appVersion && policy.minimumSupportedVersion) {
-        if (compareSemver(appVersion, policy.minimumSupportedVersion) < 0) {
-          isOutdated = true;
-        }
+      if (appVersion && minVersion && compareSemver(appVersion, minVersion) < 0) {
+        isOutdated = true;
       }
       if (policy.minimumSupportedBuildNumber > 0 && appBuild) {
         const installedBuild = parseInt(appBuild, 10);
@@ -77,12 +85,13 @@ export const checkAppVersion = async (req, res, next) => {
       }
     }
 
-    if (isOutdated || policy.forceUpdate === true) {
+    if (isOutdated) {
       return res.status(426).json({
         error: 'APP_UPDATE_REQUIRED',
-        message: policy.updateMessage || 'Please update MedEase to continue.',
+        message: policy.updateMessage || policy.message || 'Please update MedEase to continue.',
         storeUrl: policy.storeUrl,
         latestVersion: policy.latestVersion,
+        minimumRequiredVersion: minVersion,
       });
     }
 

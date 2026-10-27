@@ -9,7 +9,7 @@
   "workers_dev": true,
   "routes": [
     {
-      "pattern": "api.medeasebyheal.com",
+      "pattern": "core.medeasebyheal.com",
       "custom_domain": true
     }
   ],

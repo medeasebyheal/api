@@ -1,7 +1,7 @@
 import { AppVersionPolicy } from '../models/AppVersionPolicy.js';
 
-export const ANDROID_STORE_URL = 'https://play.google.com/store/apps/details?id=com.heal.medease';
-export const IOS_STORE_URL = 'https://apps.apple.com/app/id6815053278';
+export const ANDROID_STORE_URL = 'https://play.google.com/store/apps/details?id=com.heal.medease&hl=en';
+export const IOS_STORE_URL = 'https://testflight.apple.com/join/WUzkNZZF';
 
 /**
  * Safe, in-memory fallback policies used if the database is unreachable
@@ -10,21 +10,28 @@ export const IOS_STORE_URL = 'https://apps.apple.com/app/id6815053278';
 export const DEFAULT_POLICIES = {
   android: {
     platform: 'android',
+    minimumRequiredVersion: '1.0.0',
+    minimumSupportedVersion: '1.0.0',
     minimumSupportedVersionCode: 10,
     latestVersionCode: 11,
     latestVersion: '1.0.2',
+    enforceUpdate: false,
     forceUpdate: false,
     updateMessage: 'A new version of MedEase is available on Google Play. Please update to continue learning.',
+    message: 'A new version of MedEase is available on Google Play. Please update to continue learning.',
     storeUrl: ANDROID_STORE_URL,
   },
   ios: {
     platform: 'ios',
+    minimumRequiredVersion: '1.0.1',
     minimumSupportedVersion: '1.0.1',
     minimumSupportedBuildNumber: 10,
     latestVersion: '1.0.2',
     latestBuildNumber: 11,
+    enforceUpdate: false,
     forceUpdate: false,
-    updateMessage: 'A new version of MedEase is available on the App Store. Please update to continue learning.',
+    updateMessage: 'A new version of MedEase is available on TestFlight. Please update to continue learning.',
+    message: 'A new version of MedEase is available on TestFlight. Please update to continue learning.',
     storeUrl: IOS_STORE_URL,
   },
 };
@@ -79,6 +86,14 @@ export const compareSemver = (v1, v2) => {
 };
 
 /**
+ * Validates whether a version string matches standard semantic versioning (e.g. "1.2.0" or "v1.0.5")
+ */
+export const isValidSemver = (v) => {
+  if (!v || typeof v !== 'string') return false;
+  return /^v?\d+(\.\d+)*(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/.test(v.trim());
+};
+
+/**
  * Retrieves the version policy for a platform with in-memory caching
  * and safe fallback to DEFAULT_POLICIES if MongoDB is offline or unseeded.
  */
@@ -124,32 +139,48 @@ export const fetchPolicyForPlatform = async (platform) => {
 export const formatPolicyForClient = (policy) => {
   if (!policy) return null;
 
-  if (policy.platform === 'android') {
-    return {
-      platform: 'android',
-      minimumSupportedVersionCode: Number(policy.minimumSupportedVersionCode ?? DEFAULT_POLICIES.android.minimumSupportedVersionCode),
-      latestVersionCode: Number(policy.latestVersionCode ?? DEFAULT_POLICIES.android.latestVersionCode),
-      latestVersion: String(policy.latestVersion ?? DEFAULT_POLICIES.android.latestVersion),
-      forceUpdate: Boolean(policy.forceUpdate),
-      updateMessage: String(policy.updateMessage || DEFAULT_POLICIES.android.updateMessage),
-      storeUrl: String(policy.storeUrl || ANDROID_STORE_URL),
-    };
+  const platform = policy.platform === 'ios' ? 'ios' : 'android';
+  const defaults = DEFAULT_POLICIES[platform];
+
+  const minVer = String(
+    policy.minimumRequiredVersion ||
+    policy.minimumSupportedVersion ||
+    defaults.minimumRequiredVersion
+  );
+  const latVer = String(policy.latestVersion || defaults.latestVersion);
+  const isEnforced = Boolean(policy.enforceUpdate ?? policy.forceUpdate ?? false);
+  const msg = String(policy.updateMessage || policy.message || defaults.updateMessage);
+  const store = String(policy.storeUrl || defaults.storeUrl);
+
+  const payload = {
+    platform,
+    enforceUpdate: isEnforced,
+    forceUpdate: isEnforced,
+    latestVersion: latVer,
+    minimumRequiredVersion: minVer,
+    minimumSupportedVersion: minVer,
+    message: msg,
+    updateMessage: msg,
+    storeUrl: store,
+  };
+
+  if (platform === 'android') {
+    payload.minimumSupportedVersionCode = Number(
+      policy.minimumSupportedVersionCode ?? defaults.minimumSupportedVersionCode
+    );
+    payload.latestVersionCode = Number(
+      policy.latestVersionCode ?? defaults.latestVersionCode
+    );
+  } else {
+    payload.minimumSupportedBuildNumber = Number(
+      policy.minimumSupportedBuildNumber ?? defaults.minimumSupportedBuildNumber
+    );
+    payload.latestBuildNumber = Number(
+      policy.latestBuildNumber ?? defaults.latestBuildNumber
+    );
   }
 
-  if (policy.platform === 'ios') {
-    return {
-      platform: 'ios',
-      minimumSupportedVersion: String(policy.minimumSupportedVersion ?? DEFAULT_POLICIES.ios.minimumSupportedVersion),
-      minimumSupportedBuildNumber: Number(policy.minimumSupportedBuildNumber ?? DEFAULT_POLICIES.ios.minimumSupportedBuildNumber),
-      latestVersion: String(policy.latestVersion ?? DEFAULT_POLICIES.ios.latestVersion),
-      latestBuildNumber: Number(policy.latestBuildNumber ?? DEFAULT_POLICIES.ios.latestBuildNumber),
-      forceUpdate: Boolean(policy.forceUpdate),
-      updateMessage: String(policy.updateMessage || DEFAULT_POLICIES.ios.updateMessage),
-      storeUrl: String(policy.storeUrl || IOS_STORE_URL),
-    };
-  }
-
-  return null;
+  return payload;
 };
 
 /**
@@ -198,19 +229,90 @@ export const updateAppVersionPolicy = async (req, res) => {
     }
 
     const {
-      minimumSupportedVersionCode,
-      latestVersionCode,
+      minimumRequiredVersion,
       minimumSupportedVersion,
-      minimumSupportedBuildNumber,
       latestVersion,
-      latestBuildNumber,
+      enforceUpdate,
       forceUpdate,
       updateMessage,
+      message,
       storeUrl,
+      minimumSupportedVersionCode,
+      latestVersionCode,
+      minimumSupportedBuildNumber,
+      latestBuildNumber,
     } = req.body;
 
+    const existingPolicy = (await fetchPolicyForPlatform(platform)) || DEFAULT_POLICIES[platform];
     const updateData = {};
 
+    // 1. Resolve and validate latestVersion
+    const resolvedLatestVersion =
+      latestVersion !== undefined
+        ? String(latestVersion).trim()
+        : existingPolicy.latestVersion || DEFAULT_POLICIES[platform].latestVersion;
+
+    if (!isValidSemver(resolvedLatestVersion)) {
+      return res.status(400).json({
+        message: `latestVersion must be a valid semantic version string (e.g. 1.2.0).`,
+      });
+    }
+    updateData.latestVersion = resolvedLatestVersion;
+
+    // 2. Resolve and validate minimumRequiredVersion
+    const inputMinVersion = minimumRequiredVersion !== undefined ? minimumRequiredVersion : minimumSupportedVersion;
+    const resolvedMinVersion =
+      inputMinVersion !== undefined
+        ? String(inputMinVersion).trim()
+        : existingPolicy.minimumRequiredVersion || existingPolicy.minimumSupportedVersion || DEFAULT_POLICIES[platform].minimumRequiredVersion;
+
+    if (!isValidSemver(resolvedMinVersion)) {
+      return res.status(400).json({
+        message: `minimumRequiredVersion must be a valid semantic version string (e.g. 1.1.0).`,
+      });
+    }
+
+    if (compareSemver(resolvedMinVersion, resolvedLatestVersion) > 0) {
+      return res.status(400).json({
+        message: `Minimum required version (${resolvedMinVersion}) cannot exceed latest version (${resolvedLatestVersion}).`,
+      });
+    }
+
+    updateData.minimumRequiredVersion = resolvedMinVersion;
+    updateData.minimumSupportedVersion = resolvedMinVersion;
+
+    // 3. Resolve enforceUpdate / forceUpdate
+    if (enforceUpdate !== undefined) {
+      updateData.enforceUpdate = Boolean(enforceUpdate);
+      updateData.forceUpdate = Boolean(enforceUpdate);
+    } else if (forceUpdate !== undefined) {
+      updateData.enforceUpdate = Boolean(forceUpdate);
+      updateData.forceUpdate = Boolean(forceUpdate);
+    }
+
+    // 4. Resolve updateMessage / message
+    const resolvedMessage = updateMessage !== undefined ? updateMessage : message;
+    if (resolvedMessage !== undefined) {
+      const trimmedMsg = String(resolvedMessage).trim();
+      if (!trimmedMsg) {
+        return res.status(400).json({ message: 'Update message cannot be empty.' });
+      }
+      updateData.updateMessage = trimmedMsg;
+      updateData.message = trimmedMsg;
+    }
+
+    // 5. Resolve and validate storeUrl
+    if (storeUrl !== undefined) {
+      const trimmedUrl = String(storeUrl).trim();
+      if (!trimmedUrl.startsWith('http://') && !trimmedUrl.startsWith('https://')) {
+        return res.status(400).json({ message: 'Store URL must be a valid web URL starting with http:// or https://.' });
+      }
+      updateData.storeUrl = trimmedUrl;
+    } else if (!existingPolicy.storeUrl) {
+      updateData.storeUrl = platform === 'android' ? ANDROID_STORE_URL : IOS_STORE_URL;
+    }
+
+    // 6. Platform-specific build codes
     if (platform === 'android') {
       if (minimumSupportedVersionCode !== undefined) {
         const minCode = Number(minimumSupportedVersionCode);
@@ -226,32 +328,16 @@ export const updateAppVersionPolicy = async (req, res) => {
         }
         updateData.latestVersionCode = latCode;
       }
-      if (
-        updateData.minimumSupportedVersionCode !== undefined &&
-        updateData.latestVersionCode !== undefined &&
-        updateData.minimumSupportedVersionCode > updateData.latestVersionCode
-      ) {
+      const effectiveMinCode = updateData.minimumSupportedVersionCode ?? existingPolicy.minimumSupportedVersionCode;
+      const effectiveLatCode = updateData.latestVersionCode ?? existingPolicy.latestVersionCode;
+      if (effectiveMinCode && effectiveLatCode && effectiveMinCode > effectiveLatCode) {
         return res.status(400).json({
-          message: `minimumSupportedVersionCode (${updateData.minimumSupportedVersionCode}) cannot exceed latestVersionCode (${updateData.latestVersionCode}).`,
+          message: `minimumSupportedVersionCode (${effectiveMinCode}) cannot exceed latestVersionCode (${effectiveLatCode}).`,
         });
       }
-      updateData.storeUrl = storeUrl || ANDROID_STORE_URL;
     }
 
     if (platform === 'ios') {
-      if (minimumSupportedVersion !== undefined) {
-        updateData.minimumSupportedVersion = String(minimumSupportedVersion).trim();
-      }
-      if (latestVersion !== undefined) {
-        updateData.latestVersion = String(latestVersion).trim();
-      }
-      if (updateData.minimumSupportedVersion && updateData.latestVersion) {
-        if (compareSemver(updateData.minimumSupportedVersion, updateData.latestVersion) > 0) {
-          return res.status(400).json({
-            message: `minimumSupportedVersion (${updateData.minimumSupportedVersion}) cannot exceed latestVersion (${updateData.latestVersion}).`,
-          });
-        }
-      }
       if (minimumSupportedBuildNumber !== undefined) {
         const minBuild = Number(minimumSupportedBuildNumber);
         if (isNaN(minBuild) || minBuild < 0) {
@@ -266,27 +352,15 @@ export const updateAppVersionPolicy = async (req, res) => {
         }
         updateData.latestBuildNumber = latBuild;
       }
-      if (
-        updateData.minimumSupportedBuildNumber !== undefined &&
-        updateData.latestBuildNumber !== undefined &&
-        updateData.minimumSupportedBuildNumber > updateData.latestBuildNumber
-      ) {
+      const effectiveMinBuild = updateData.minimumSupportedBuildNumber ?? existingPolicy.minimumSupportedBuildNumber;
+      const effectiveLatBuild = updateData.latestBuildNumber ?? existingPolicy.latestBuildNumber;
+      if (effectiveMinBuild && effectiveLatBuild && effectiveMinBuild > effectiveLatBuild) {
         return res.status(400).json({
-          message: `minimumSupportedBuildNumber (${updateData.minimumSupportedBuildNumber}) cannot exceed latestBuildNumber (${updateData.latestBuildNumber}).`,
+          message: `minimumSupportedBuildNumber (${effectiveMinBuild}) cannot exceed latestBuildNumber (${effectiveLatBuild}).`,
         });
       }
-      updateData.storeUrl = storeUrl || IOS_STORE_URL;
     }
 
-    if (latestVersion !== undefined) {
-      updateData.latestVersion = String(latestVersion).trim();
-    }
-    if (forceUpdate !== undefined) {
-      updateData.forceUpdate = Boolean(forceUpdate);
-    }
-    if (updateMessage !== undefined) {
-      updateData.updateMessage = String(updateMessage).trim();
-    }
     updateData.updatedBy = req.user?.email || 'admin';
 
     const updated = await AppVersionPolicy.findOneAndUpdate(
