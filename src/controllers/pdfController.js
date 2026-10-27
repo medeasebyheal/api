@@ -301,7 +301,33 @@ export const getViewUrl = async (req, res, next) => {
       }
     }
 
-    // 4. Return primary custom-domain URL for R2 objects with fallback, or raw URL for Google Drive / external links
+    // 4. Return image pages for Image-Based Documents, or URLs for legacy PDFs
+    if (resource.renderingMode === 'images' || (Array.isArray(resource.pages) && resource.pages.length > 0)) {
+      const orderedPages = [...(resource.pages || [])].sort((a, b) => a.pageNumber - b.pageNumber);
+      const firstPage = orderedPages[0];
+      return res.json({
+        success: true,
+        renderingMode: 'images',
+        viewUrl: firstPage?.url || (firstPage?.r2Key ? getPrimaryPdfUrl(firstPage.r2Key) : ''),
+        primaryUrl: firstPage?.url || (firstPage?.r2Key ? getPrimaryPdfUrl(firstPage.r2Key) : ''),
+        fallbackUrl: firstPage?.fallbackUrl || (firstPage?.r2Key ? getFallbackPdfUrl(firstPage.r2Key) : null),
+        title: resource.title,
+        resourceId: resource._id,
+        storageProvider: 'r2',
+        pageCount: resource.pageCount || orderedPages.length,
+        status: resource.status,
+        pages: orderedPages.map((p) => ({
+          pageNumber: p.pageNumber,
+          url: p.url || getPrimaryPdfUrl(p.r2Key),
+          fallbackUrl: p.fallbackUrl || getFallbackPdfUrl(p.r2Key),
+          fileName: p.fileName,
+          fileSize: p.fileSize,
+          width: p.width,
+          height: p.height,
+        })),
+      });
+    }
+
     if (isR2Pdf(resource)) {
       const key = extractR2PdfKey(resource);
       const primaryUrl = getPrimaryPdfUrl(key);
@@ -316,6 +342,7 @@ export const getViewUrl = async (req, res, next) => {
 
       return res.json({
         success: true,
+        renderingMode: 'pdf',
         viewUrl: primaryUrl,
         presignedUrl,
         primaryUrl,
@@ -329,6 +356,7 @@ export const getViewUrl = async (req, res, next) => {
     // Google Drive / External URL
     return res.json({
       success: true,
+      renderingMode: 'pdf',
       viewUrl: resource.url,
       title: resource.title,
       resourceId: resource._id,
@@ -367,13 +395,24 @@ export const deletePdf = async (req, res, next) => {
       return res.status(404).json({ message: 'PDF resource not found' });
     }
 
-    // 2. Delete from R2 if stored in R2
+    // 2. Delete all page images if image document
+    if (Array.isArray(resource.pages)) {
+      for (const page of resource.pages) {
+        if (page.r2Key) {
+          try {
+            await deleteR2Object({ key: page.r2Key });
+          } catch (_) {}
+        }
+      }
+    }
+
+    // Delete from R2 if single file stored in R2
     const r2Key = extractR2PdfKey(resource);
     if (r2Key) {
       try {
         await deleteR2Object({ key: r2Key });
       } catch (r2Err) {
-        console.error('Failed to delete object from Cloudflare R2:', r2Err);
+        console.error('Failed to delete PDF from Cloudflare R2:', r2Err);
         return res.status(500).json({
           message: 'Failed to delete PDF from Cloudflare R2 storage. Database record preserved.',
           error: r2Err.message,

@@ -5,8 +5,15 @@
  * Fallback Host: https://pub-09a88d027c704c5f9be381b0326d6379.r2.dev
  */
 
+import { isR2Configured } from '../config/r2.js';
+
 export const PRIMARY_PDF_HOST = (process.env.R2_PUBLIC_HOST || 'https://blob.medeasebyheal.com').replace(/\/+$/, '');
 export const FALLBACK_PDF_HOST = (process.env.R2_FALLBACK_HOST || 'https://pub-09a88d027c704c5f9be381b0326d6379.r2.dev').replace(/\/+$/, '');
+
+export const getDevHost = () => {
+  const port = process.env.PORT || 5000;
+  return `http://localhost:${port}/api/documents/dev-file`;
+};
 
 /**
  * Checks whether an input string or resource object represents an R2-hosted PDF.
@@ -176,6 +183,19 @@ export const resolvePdfResource = (resource) => {
       res.r2Key = key;
       res.storageProvider = 'r2';
     }
+  }
+
+  if (Array.isArray(res.pages)) {
+    const isLocal = res.storageProvider === 'local';
+    const primaryHost = isLocal ? getDevHost() : PRIMARY_PDF_HOST;
+    res.pages = res.pages.map((p) => {
+      const pageKey = p.r2Key;
+      return {
+        ...p,
+        url: pageKey ? `${primaryHost}/${pageKey}` : p.url,
+        fallbackUrl: pageKey && !isLocal ? `${FALLBACK_PDF_HOST}/${pageKey}` : p.fallbackUrl,
+      };
+    });
   }
 
   return res;

@@ -11,6 +11,7 @@ import {
   getFallbackPdfUrl,
   extractR2PdfKey,
   isR2Pdf,
+  resolvePdfResource,
 } from '../utils/pdfUrl.js';
 
 /**
@@ -76,30 +77,61 @@ export const getNotes = async (req, res, next) => {
     let provider = 'external';
 
     // If a specific resource ID was requested, check TopicResource
+    let targetResource = null;
     if (resourceId) {
-      const resource = await TopicResource.findById(resourceId).lean();
-      if (resource) {
-        if (resource.mobileOnly && !isMobileClient(req) && req.user.role !== 'admin' && req.user.role !== 'superadmin') {
-          return res.status(403).json({
-            success: false,
-            message: 'This resource is available only on the MedEase mobile app.',
-            isMobileOnly: true,
-          });
-        }
-        noteTitle = resource.title || noteTitle;
-        if (isR2Pdf(resource)) {
-          const key = extractR2PdfKey(resource);
-          previewUrl = getPrimaryPdfUrl(key);
-          fallbackUrl = getFallbackPdfUrl(key);
-          provider = 'r2';
-        } else {
-          const extractedId = extractGoogleDriveFileId(resource.url);
-          if (extractedId) {
-            driveFileId = extractedId;
-            provider = 'google_drive';
-          } else if (resource.url) {
-            previewUrl = resource.url;
-          }
+      targetResource = await TopicResource.findById(resourceId).lean();
+    } else if (!driveFileId) {
+      targetResource = await TopicResource.findOne({
+        topic: topic._id,
+        status: { $ne: 'draft' },
+      }).sort({ createdAt: 1 }).lean();
+    }
+
+    if (targetResource) {
+      if (targetResource.mobileOnly && !isMobileClient(req) && req.user.role !== 'admin' && req.user.role !== 'superadmin') {
+        return res.status(403).json({
+          success: false,
+          message: 'This resource is available only on the MedEase mobile app.',
+          isMobileOnly: true,
+        });
+      }
+
+      noteTitle = targetResource.title || noteTitle;
+
+      if (
+        targetResource.renderingMode === 'images' ||
+        targetResource.type === 'image_document' ||
+        (Array.isArray(targetResource.pages) && targetResource.pages.length > 0)
+      ) {
+        const resolved = resolvePdfResource(targetResource);
+        return res.json({
+          success: true,
+          hasNotes: true,
+          courseTitle: topic.subject?.name || 'Course Notes',
+          moduleTitle: topic.subject?.module?.name || '',
+          lessonTitle: topic.name,
+          noteTitle,
+          resourceId: targetResource._id,
+          renderingMode: 'images',
+          pageCount: targetResource.pageCount || (resolved.pages ? resolved.pages.length : 0),
+          pages: resolved.pages || [],
+          previewUrl: resolved.pages?.[0]?.url || targetResource.url,
+          provider: targetResource.storageProvider || 'r2',
+        });
+      }
+
+      if (isR2Pdf(targetResource)) {
+        const key = extractR2PdfKey(targetResource);
+        previewUrl = getPrimaryPdfUrl(key);
+        fallbackUrl = getFallbackPdfUrl(key);
+        provider = 'r2';
+      } else {
+        const extractedId = extractGoogleDriveFileId(targetResource.url);
+        if (extractedId) {
+          driveFileId = extractedId;
+          provider = 'google_drive';
+        } else if (targetResource.url) {
+          previewUrl = targetResource.url;
         }
       }
     }
@@ -126,6 +158,8 @@ export const getNotes = async (req, res, next) => {
       moduleTitle: topic.subject?.module?.name || '',
       lessonTitle: topic.name,
       noteTitle,
+      resourceId: targetResource?._id || resourceId || undefined,
+      renderingMode: targetResource?.renderingMode || 'pdf',
       previewUrl,
       fallbackUrl,
       provider,

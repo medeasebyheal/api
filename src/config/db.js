@@ -1,5 +1,8 @@
-
 import mongoose from 'mongoose';
+import dotenv from 'dotenv';
+
+dotenv.config();
+dotenv.config({ path: '.env.local' });
 
 /**
  * Cached connection promise so that hot-reloads and serverless invocations
@@ -56,9 +59,10 @@ export const connectDB = async () => {
     bufferCommands: false,
   };
 
+  const mongoUri = process.env.MONGODB_URI || 'mongodb://localhost:27017/medease';
   console.log('Connecting to MongoDB...');
   cached.promise = mongoose
-    .connect(process.env.MONGODB_URI, opts)
+    .connect(mongoUri, opts)
     .then((m) => {
       console.log(`MongoDB connected: ${m.connection.host}`);
 

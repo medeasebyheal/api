@@ -369,13 +369,16 @@ export const listTopicResources = async (req, res, next) => {
       return res.status(404).json({ message: 'Topic not found' });
     }
 
-    const filter = { topic: req.params.topicId };
+    const filter = {
+      topic: req.params.topicId,
+      status: { $ne: 'draft' },
+    };
     if (!isMobileClient(req)) {
       filter.mobileOnly = { $ne: true };
     }
 
     const resources = await TopicResource.find(filter)
-      .select('_id topic subject type title url r2Key originalFileName fileSize contentType storageProvider mobileOnly createdAt')
+      .select('_id topic subject type title url r2Key originalFileName fileSize contentType storageProvider mobileOnly renderingMode status pageCount createdAt')
       .sort({ createdAt: 1 })
       .lean();
 
@@ -392,13 +395,16 @@ export const listSubjectResources = async (req, res, next) => {
       return res.status(404).json({ message: 'Subject not found' });
     }
 
-    const filter = { subject: req.params.subjectId };
+    const filter = {
+      subject: req.params.subjectId,
+      status: { $ne: 'draft' },
+    };
     if (!isMobileClient(req)) {
       filter.mobileOnly = { $ne: true };
     }
 
     const resources = await SubjectResource.find(filter)
-      .select('_id subject type title url r2Key originalFileName fileSize contentType storageProvider mobileOnly createdAt')
+      .select('_id subject type title url r2Key originalFileName fileSize contentType storageProvider mobileOnly renderingMode status pageCount createdAt')
       .sort({ createdAt: 1 })
       .lean();
 
@@ -415,13 +421,16 @@ export const listModuleResources = async (req, res, next) => {
       return res.status(404).json({ message: 'Module not found' });
     }
 
-    const filter = { module: req.params.moduleId };
+    const filter = {
+      module: req.params.moduleId,
+      status: { $ne: 'draft' },
+    };
     if (!isMobileClient(req)) {
       filter.mobileOnly = { $ne: true };
     }
 
     const resources = await ModuleResource.find(filter)
-      .select('_id module type title url r2Key originalFileName fileSize contentType storageProvider mobileOnly createdAt')
+      .select('_id module type title url r2Key originalFileName fileSize contentType storageProvider mobileOnly renderingMode status pageCount createdAt')
       .sort({ createdAt: 1 })
       .lean();
 

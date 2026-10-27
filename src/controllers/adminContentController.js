@@ -874,6 +874,18 @@ export const deleteTopicResource = async (req, res, next) => {
       }
     }
 
+    if (resource.pages && resource.pages.length > 0) {
+      for (const p of resource.pages) {
+        if (p.r2Key) {
+          try {
+            await deleteR2Object({ key: p.r2Key });
+          } catch (r2Err) {
+            console.warn('Failed to delete page from Cloudflare R2:', p.r2Key, r2Err);
+          }
+        }
+      }
+    }
+
     resource.deleted = true;
     await resource.save();
     res.json({ message: 'Deleted' });
@@ -962,6 +974,18 @@ export const deleteSubjectResource = async (req, res, next) => {
       }
     }
 
+    if (resource.pages && resource.pages.length > 0) {
+      for (const p of resource.pages) {
+        if (p.r2Key) {
+          try {
+            await deleteR2Object({ key: p.r2Key });
+          } catch (r2Err) {
+            console.warn('Failed to delete page from Cloudflare R2:', p.r2Key, r2Err);
+          }
+        }
+      }
+    }
+
     resource.deleted = true;
     await resource.save();
     res.json({ message: 'Deleted' });
@@ -1047,6 +1071,18 @@ export const deleteModuleResource = async (req, res, next) => {
       } catch (r2Err) {
         console.error('Failed to delete object from Cloudflare R2:', r2Err);
         return res.status(500).json({ message: 'Failed to delete PDF from Cloudflare R2. Database record preserved.' });
+      }
+    }
+
+    if (resource.pages && resource.pages.length > 0) {
+      for (const p of resource.pages) {
+        if (p.r2Key) {
+          try {
+            await deleteR2Object({ key: p.r2Key });
+          } catch (r2Err) {
+            console.warn('Failed to delete page from Cloudflare R2:', p.r2Key, r2Err);
+          }
+        }
       }
     }
 
