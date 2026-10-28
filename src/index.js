@@ -77,6 +77,7 @@ const allowedOrigins = [
 
 ].map(normalizeOrigin);
 
+
 // Check whether an incoming origin is allowed
 export const isOriginAllowed = (origin) => {
   if (!origin) return true; // non-browser clients (curl, mobile apps, server-to-server)
