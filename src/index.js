@@ -77,6 +77,7 @@ const allowedOrigins = [
   'https://medease-api-two.vercel.app',
   'https://www.medease-api-two.vercel.app',
 
+
 ].map(normalizeOrigin);
 
 
