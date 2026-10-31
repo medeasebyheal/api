@@ -27,6 +27,17 @@ export const create = async (req, res, next) => {
     const pkg = await Package.findById(packageId);
     if (!pkg || pkg.isActive === false) return res.status(404).json({ message: 'Package not found or inactive' });
 
+    // Validate program restrictions
+    if (pkg.program && req.user.program) {
+      const pkgProgId = String(pkg.program._id || pkg.program);
+      const userProgId = String(req.user.program._id || req.user.program);
+      if (pkgProgId !== userProgId) {
+        return res.status(400).json({
+          message: 'This package belongs to a different academic program and cannot be purchased for your account.'
+        });
+      }
+    }
+
     // Validate university restrictions
     const userUniv = getUserUniversityType(req.user, { institution, college, rollNumber, batch, year, part });
     const pkgUniv = getPackageUniversityType(pkg);

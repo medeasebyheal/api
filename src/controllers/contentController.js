@@ -1,3 +1,4 @@
+import { Program } from '../models/Program.js';
 import { Year } from '../models/Year.js';
 import { Module } from '../models/Module.js';
 import { Subject } from '../models/Subject.js';
@@ -26,9 +27,46 @@ export const listProff = async (req, res, next) => {
   }
 };
 
+export const listPublicPrograms = async (req, res, next) => {
+  try {
+    const programs = await Program.find({ isActive: { $ne: false }, deleted: { $ne: true } })
+      .sort({ order: 1, name: 1 })
+      .select('_id name code description durationYears isDefault order')
+      .lean();
+    res.json(programs);
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const getPublicProgram = async (req, res, next) => {
+  try {
+    const program = await Program.findOne({
+      _id: req.params.id,
+      isActive: { $ne: false },
+      deleted: { $ne: true }
+    }).select('_id name code description durationYears isDefault order').lean();
+
+    if (!program) {
+      return res.status(404).json({ message: 'Program not found' });
+    }
+    res.json(program);
+  } catch (err) {
+    next(err);
+  }
+};
+
 export const listYears = async (req, res, next) => {
   try {
-    const years = await Year.find().sort({ order: 1, createdAt: 1 }).select('_id name order').lean();
+    let programId = req.query.programId || req.user?.program;
+    if (!programId && !req.query.all) {
+      const def = await Program.findOne({ isDefault: true, deleted: { $ne: true } }) || await Program.findOne({ code: 'MBBS', deleted: { $ne: true } });
+      programId = def?._id;
+    }
+    const query = { deleted: { $ne: true } };
+    if (programId) query.program = programId;
+
+    const years = await Year.find(query).sort({ order: 1, createdAt: 1 }).select('_id name order program').lean();
     res.json(years);
   } catch (err) {
     next(err);
@@ -37,11 +75,19 @@ export const listYears = async (req, res, next) => {
 
 export const listYearsWithModules = async (req, res, next) => {
   try {
-    const years = await Year.find().sort({ order: 1, createdAt: 1 }).select('_id name order').lean();
+    let programId = req.query.programId || req.user?.program;
+    if (!programId && !req.query.all) {
+      const def = await Program.findOne({ isDefault: true, deleted: { $ne: true } }) || await Program.findOne({ code: 'MBBS', deleted: { $ne: true } });
+      programId = def?._id;
+    }
+    const yearsQuery = { deleted: { $ne: true } };
+    if (programId) yearsQuery.program = programId;
+
+    const years = await Year.find(yearsQuery).sort({ order: 1, createdAt: 1 }).select('_id name order program').lean();
     const yearIds = years.map((y) => y._id);
 
-    const modules = await Module.find({ year: { $in: yearIds } })
-      .select('_id name description imageUrl mobileImageUrl year isProffBuster')
+    const modules = await Module.find({ year: { $in: yearIds }, deleted: { $ne: true } })
+      .select('_id name description imageUrl mobileImageUrl year program isProffBuster universityType')
       .sort({ createdAt: 1 })
       .lean();
 

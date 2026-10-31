@@ -4,6 +4,11 @@ import { softDelete } from './plugins/softDelete.js';
 const packageSchema = new mongoose.Schema(
   {
     name: { type: String, required: true, trim: true },
+    program: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Program',
+      index: true,
+    },
     // Allow '-free' suffix variants for free-trial packages (e.g. 'year_half_part1-free')
     type: {
       type: String,

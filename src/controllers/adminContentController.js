@@ -31,12 +31,12 @@ import { FREE_TRIAL_DURATION_MS } from '../config/freeTrial.js';
 import mongoose from 'mongoose';
 import { ensureReviewerAccount } from '../utils/reviewerInit.js';
 
-// Programs (with years and modules count)
+// Programs (with years, modules and packages count)
 export const listPrograms = async (req, res, next) => {
   try {
     const programs = await Program.aggregate([
       { $match: { deleted: { $ne: true } } },
-      { $sort: { createdAt: 1 } },
+      { $sort: { order: 1, createdAt: 1 } },
       {
         $lookup: { from: 'years', localField: '_id', foreignField: 'program', as: 'years' },
       },
@@ -56,8 +56,23 @@ export const listPrograms = async (req, res, next) => {
           },
         },
       },
-      { $project: { years: 0, modCount: 0 } },
-    ]); // aggregation already returns plain objects
+      {
+        $lookup: {
+          from: 'packages',
+          let: { progId: '$_id' },
+          pipeline: [{ $match: { $expr: { $eq: ['$program', '$$progId'] }, deleted: { $ne: true } } }, { $count: 'c' }],
+          as: 'pkgCount',
+        },
+      },
+      {
+        $addFields: {
+          packagesCount: {
+            $ifNull: [{ $getField: { field: 'c', input: { $arrayElemAt: ['$pkgCount', 0] } } }, 0],
+          },
+        },
+      },
+      { $project: { years: 0, modCount: 0, pkgCount: 0 } },
+    ]);
     res.json(programs);
   } catch (err) {
     next(err);
@@ -65,7 +80,23 @@ export const listPrograms = async (req, res, next) => {
 };
 export const createProgram = async (req, res, next) => {
   try {
-    const program = await Program.create(req.body);
+    const { name, code, description, isActive, isDefault, durationYears, order } = req.body;
+    if (!name || !String(name).trim()) {
+      return res.status(400).json({ message: 'Program name is required' });
+    }
+    const cleanCode = (code || name.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8)).trim().toUpperCase();
+    if (isDefault) {
+      await Program.updateMany({ isDefault: true }, { $set: { isDefault: false } });
+    }
+    const program = await Program.create({
+      name: name.trim(),
+      code: cleanCode,
+      description: description || '',
+      isActive: isActive !== false,
+      isDefault: Boolean(isDefault),
+      durationYears: Number(durationYears) || 5,
+      order: Number(order) || 0,
+    });
     res.status(201).json(program);
   } catch (err) {
     next(err);
@@ -73,7 +104,22 @@ export const createProgram = async (req, res, next) => {
 };
 export const updateProgram = async (req, res, next) => {
   try {
-    const program = await Program.findByIdAndUpdate(req.params.id, req.body, { new: true });
+    const { name, code, description, isActive, isDefault, durationYears, order } = req.body;
+    const updateData = {};
+    if (name !== undefined) updateData.name = String(name).trim();
+    if (code !== undefined) updateData.code = String(code).trim().toUpperCase();
+    if (description !== undefined) updateData.description = String(description).trim();
+    if (isActive !== undefined) updateData.isActive = Boolean(isActive);
+    if (durationYears !== undefined) updateData.durationYears = Number(durationYears) || 5;
+    if (order !== undefined) updateData.order = Number(order) || 0;
+    if (isDefault !== undefined) {
+      updateData.isDefault = Boolean(isDefault);
+      if (updateData.isDefault) {
+        await Program.updateMany({ _id: { $ne: req.params.id }, isDefault: true }, { $set: { isDefault: false } });
+      }
+    }
+
+    const program = await Program.findByIdAndUpdate(req.params.id, updateData, { new: true });
     if (!program) return res.status(404).json({ message: 'Program not found' });
     res.json(program);
   } catch (err) {
@@ -84,10 +130,25 @@ const softDeleteSet = { $set: { deleted: true, deletedAt: new Date() } };
 
 export const deleteProgram = async (req, res, next) => {
   try {
-    const program = await Program.findByIdAndUpdate(req.params.id, softDeleteSet, { new: true });
-    if (!program) return res.status(404).json({ message: 'Program not found' });
-    await Year.updateMany({ program: req.params.id }, { $unset: { program: 1 } });
-    res.json({ message: 'Deleted' });
+    const program = await Program.findById(req.params.id);
+    if (!program || program.deleted) return res.status(404).json({ message: 'Program not found' });
+
+    // Guard: Prevent deleting program with associated students, packages, or years
+    const [userCount, packageCount, yearCount] = await Promise.all([
+      User.countDocuments({ program: program._id, deleted: { $ne: true } }),
+      Package.countDocuments({ program: program._id, deleted: { $ne: true } }),
+      Year.countDocuments({ program: program._id, deleted: { $ne: true } }),
+    ]);
+
+    if (userCount > 0 || packageCount > 0 || yearCount > 0) {
+      return res.status(400).json({
+        message: `Cannot delete program "${program.name}". It is currently linked to ${userCount} student(s), ${packageCount} package(s), and ${yearCount} academic year(s). Please deactivate the program instead.`,
+        stats: { userCount, packageCount, yearCount }
+      });
+    }
+
+    await Program.findByIdAndUpdate(req.params.id, softDeleteSet, { new: true });
+    res.json({ message: 'Program deleted successfully' });
   } catch (err) {
     next(err);
   }
@@ -1868,7 +1929,15 @@ export const upsertProffOtherSubjectOspe = async (req, res, next) => {
 // Admin packages
 export const listPackagesAdmin = async (req, res, next) => {
   try {
-    const packages = await Package.find().sort({ year: 1, part: 1 }).populate('moduleIds').lean();
+    const filter = {};
+    if (req.query.programId) {
+      filter.program = req.query.programId;
+    }
+    const packages = await Package.find(filter)
+      .sort({ year: 1, part: 1 })
+      .populate('moduleIds')
+      .populate('program', 'name code')
+      .lean();
     res.json(packages);
   } catch (err) {
     next(err);

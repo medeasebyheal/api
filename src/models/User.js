@@ -1,4 +1,3 @@
-
 import mongoose from 'mongoose';
 import bcrypt from 'bcryptjs';
 import { softDelete } from './plugins/softDelete.js';
@@ -11,7 +10,6 @@ const userSchema = new mongoose.Schema(
     contact: {
       type: String,
       trim: true,
-
     },
     role: { type: String, enum: ['student', 'admin', 'superadmin'], default: 'student' },
     isVerified: { type: Boolean, default: false },
@@ -22,11 +20,14 @@ const userSchema = new mongoose.Schema(
     avatarUrl: { type: String, trim: true },
     university: { type: String, trim: true },
     college: { type: String, trim: true },
+    program: { type: mongoose.Schema.Types.ObjectId, ref: 'Program', index: true },
     academicDetails: {
       institution: String,
       year: Number,
       rollNumber: String,
       batch: String,
+      programId: { type: mongoose.Schema.Types.ObjectId, ref: 'Program' },
+      programName: String,
     },
     // Study streak tracking
     studyStreakDays: { type: Number, default: 0 },

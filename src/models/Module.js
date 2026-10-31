@@ -3,6 +3,7 @@ import { softDelete } from './plugins/softDelete.js';
 
 const moduleSchema = new mongoose.Schema(
   {
+    program: { type: mongoose.Schema.Types.ObjectId, ref: 'Program' },
     year: { type: mongoose.Schema.Types.ObjectId, ref: 'Year', required: true },
     name: { type: String, required: true, trim: true },
     imageUrl: { type: String, trim: true, default: '' },
@@ -17,6 +18,7 @@ softDelete(moduleSchema);
 
 // indexes
 moduleSchema.index({ year: 1 });
+moduleSchema.index({ program: 1 });
 moduleSchema.index({ createdAt: 1 });
 
 export const Module = mongoose.model('Module', moduleSchema);

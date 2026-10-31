@@ -4,6 +4,8 @@ import { auth, optionalAuth } from '../middleware/auth.js';
 import { publicApiLimiter } from '../middleware/publicRateLimit.js';
 import { User } from '../models/User.js';
 import {
+  listPublicPrograms,
+  getPublicProgram,
   listProff,
   listYears,
   listYearsWithModules,
@@ -31,10 +33,10 @@ const router = Router();
 
 router.use(publicApiLimiter);
 
-
-
+router.get('/programs', listPublicPrograms);
+router.get('/programs/:id', getPublicProgram);
 router.get('/proff', listProff);
-router.get('/years', listYears);
+router.get('/years', optionalAuth, listYears);
 router.get('/years-with-modules', optionalAuth, listYearsWithModules);
 router.get('/years/:yearId/modules', optionalAuth, listModules);
 router.get('/modules/:moduleId', optionalAuth, getModule);

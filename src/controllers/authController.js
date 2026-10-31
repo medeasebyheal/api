@@ -1,3 +1,4 @@
+import { Program } from '../models/Program.js';
 import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
 import { User } from '../models/User.js';
