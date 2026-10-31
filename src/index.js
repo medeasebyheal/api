@@ -73,7 +73,9 @@ const allowedOrigins = [
   'https://www.medeasebyheal.workers.dev',
   'https://www.api.medeasebyheal.workers.dev',
   'https://core.medeasebyheal.com',
-  'https://www.core.medeasebyheal.com'
+  'https://www.core.medeasebyheal.com',
+  'https://medease-api-two.vercel.app',
+  'https://www.medease-api-two.vercel.app',
 
 ].map(normalizeOrigin);
 
