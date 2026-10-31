@@ -13,7 +13,7 @@ import { Mcq } from '../models/Mcq.js';
 import { CompletedTopic } from '../models/CompletedTopic.js';
 import { UserPackage } from '../models/UserPackage.js';
 import mongoose from 'mongoose';
-import { canAccessTopic, canAccessTopicWithFreeTrial, canAccessModule } from '../utils/access.js';
+import { canAccessTopic, canAccessTopicWithFreeTrial, canAccessModule, canAccessProff, getUserUniversityType } from '../utils/access.js';
 import { isMobileClient } from '../utils/clientPlatform.js';
 import { resolvePdfResources } from '../utils/pdfUrl.js';
 
@@ -357,6 +357,21 @@ export const checkModuleAccess = async (req, res, next) => {
     }
 
     const result = await canAccessModule(req.user._id, req.params.moduleId);
+
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const checkProffAccess = async (req, res, next) => {
+  try {
+    if (!req.user) {
+      return res.status(401).json({ allowed: false, reason: 'Login required' });
+    }
+
+    const targetUniversity = req.query.university || null;
+    const result = await canAccessProff(req.user._id, targetUniversity);
 
     res.json(result);
   } catch (err) {

@@ -98,6 +98,7 @@ router.post('/mcqs/remove-fifth-option', admin.removeFifthOptionFromMcqs);
 router.post('/mcqs/clean-options', admin.cleanMcqsOptions);
 router.post('/mcqs/migrate-text-to-guess', admin.migrateTextToGuessUntilCorrect);
 router.post('/free-trial/activate-all', requireRole('superadmin'), admin.activateFreeTrialForAllUsers);
+router.post('/seed-reviewer-accounts', admin.seedReviewerAccountsEndpoint);
 
 router.get('/subjects/:subjectId/one-shot-lectures', admin.listOneShotLectures);
 router.post('/subjects/:subjectId/one-shot-lectures', admin.createOneShotLecture);

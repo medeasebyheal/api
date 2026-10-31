@@ -21,6 +21,7 @@ import {
   listTopicOspesPublic,
   checkTopicAccess,
   checkModuleAccess,
+  checkProffAccess,
   getSubjectCompletedTopics,
   toggleTopicCompletion,
 } from '../controllers/contentController.js';
@@ -52,5 +53,6 @@ router.get('/topics/:topicId/ospes', listTopicOspesPublic);
 router.get('/modules/:moduleId/ospes', listModuleOspesPublic);
 router.get('/topics/:id/access', auth, checkTopicAccess);
 router.get('/modules/:moduleId/access', auth, checkModuleAccess);
+router.get('/proff/access', auth, checkProffAccess);
 
 export default router;

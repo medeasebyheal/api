@@ -5,6 +5,7 @@ import { User } from '../models/User.js';
 import { Package } from '../models/Package.js';
 import { Plan } from '../models/Plan.js';
 import { sendPaymentApproved, sendPaymentRejected, sendAccountVerified, sendPaymentReceived } from '../utils/email.js';
+import { getUserUniversityType, getPackageUniversityType } from '../utils/access.js';
 
 export const create = async (req, res, next) => {
   try {
@@ -26,6 +27,33 @@ export const create = async (req, res, next) => {
     const pkg = await Package.findById(packageId);
     if (!pkg || pkg.isActive === false) return res.status(404).json({ message: 'Package not found or inactive' });
 
+    // Validate university restrictions
+    const userUniv = getUserUniversityType(req.user, { institution, college, rollNumber, batch, year, part });
+    const pkgUniv = getPackageUniversityType(pkg);
+
+    const isMasterProff =
+      pkg.type === 'master_proff' ||
+      pkg.type === 'master_proff-free' ||
+      pkg.type === 'dow_kmu_master_proff' ||
+      pkg.type === 'dow_kmu_master_proff-free';
+
+    if (pkgUniv !== 'Both') {
+      if (pkgUniv === 'DOW/KMU' && userUniv === 'Other') {
+        return res.status(400).json({
+          message: isMasterProff
+            ? 'This Proff package is only available for DOW/KMU students.'
+            : 'This package is only available for DOW/KMU students.'
+        });
+      }
+      if (pkgUniv === 'Other' && userUniv === 'DOW/KMU') {
+        return res.status(400).json({
+          message: isMasterProff
+            ? 'This Proff package is only available for JSMU students.'
+            : 'This package is only available for JSMU students.'
+        });
+      }
+    }
+
     if (pkg.year != null) {
       const existingPackages = await UserPackage.find({ user: req.user._id, status: 'active' }).populate('package').lean();
 
@@ -42,13 +70,12 @@ export const create = async (req, res, next) => {
         }
 
         const isFullPkg = existingType === 'year_full' || existingType === 'dow_kmu_full_year';
-        const isMasterProff = pkg.type === 'master_proff' || pkg.type === 'master_proff-free';
 
         if (isMasterProff && isFullPkg) {
           return res.status(400).json({ message: 'Your full-year package already includes Proff Buster for this year.' });
         }
 
-        if (!isMasterProff && existingType !== 'master_proff' && isFullPkg) {
+        if (!isMasterProff && !existingType.includes('master_proff') && isFullPkg) {
           return res.status(400).json({ message: 'You already have a full-year package for this year.' });
         }
 
@@ -212,11 +239,11 @@ export const verify = async (req, res, next) => {
             return res.status(400).json({ message: 'User already has this package active.' });
           }
 
-          if (existingType === 'year_full') {
+          if (existingType === 'year_full' || existingType === 'dow_kmu_full_year') {
             return res.status(400).json({ message: 'User already has a full-year package for this year.' });
           }
 
-          if ((existingType === 'year_half_part1' || existingType === 'year_half_part2') && pkg.type === 'year_full') {
+          if ((existingType === 'year_half_part1' || existingType === 'year_half_part2') && (pkg.type === 'year_full' || pkg.type === 'dow_kmu_full_year')) {
             return res.status(400).json({
               message: 'Cannot switch/upgrade to full-year while a half-year package is active for this user.',
             });

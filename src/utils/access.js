@@ -36,6 +36,107 @@ export async function isReviewerUser(userOrId) {
   return Boolean(user && ((user.email || '').toLowerCase().trim() === reviewerEmail || user.isReviewer === true));
 }
 
+/**
+ * Returns user university type ('DOW/KMU' vs 'Other' [which represents JSMU]).
+ */
+export function getUserUniversityType(user, academicDetailsParam = null) {
+  if (!user) return 'Other';
+  const details = academicDetailsParam || user.academicDetails || {};
+
+  // 1. Check active user packages first if populated on user (e.g. user.packages)
+  if (Array.isArray(user.packages) && user.packages.length > 0) {
+    const now = Date.now();
+    for (const up of user.packages) {
+      if (!up || up.status !== 'active') continue;
+      if (up.expiresAt && new Date(up.expiresAt).getTime() <= now) continue;
+      const pkg = up.package;
+      if (!pkg) continue;
+      const pkgUniv = getPackageUniversityType(pkg);
+      if (pkgUniv === 'DOW/KMU') return 'DOW/KMU';
+      if (pkgUniv === 'Other') return 'Other';
+    }
+  }
+
+  // 2. Academic institution (from checkout / academicDetails / user.university)
+  const institution = (details.institution || user.university || '').trim().toUpperCase();
+  if (
+    institution === 'DUHS/KMU/LUMHS/ZU' ||
+    ['DOW', 'KMU', 'DUHS', 'LUMHS', 'KHYBER'].some((c) => institution.includes(c))
+  ) {
+    return 'DOW/KMU';
+  }
+  if (institution.includes('JSMU')) {
+    return 'Other';
+  }
+
+  // 3. College name (from user.college or details.college)
+  const college = (user.college || details.college || '').trim().toUpperCase();
+  if (['DOW', 'KMU', 'DMC', 'KMDC', 'KHYBER'].some((c) => college.includes(c))) {
+    return 'DOW/KMU';
+  }
+
+  return 'Other';
+}
+
+/**
+ * Returns package university type ('DOW/KMU', 'Other' [JSMU], or 'Both').
+ */
+export function getPackageUniversityType(pkg) {
+  if (!pkg) return 'Other';
+  if (pkg.universityType) {
+    const u = String(pkg.universityType).trim();
+    if (u === 'DOW/KMU' || u.toUpperCase() === 'DOW_KMU') return 'DOW/KMU';
+    if (u === 'Other' || u.toLowerCase() === 'jsmu' || u.toLowerCase() === 'other') return 'Other';
+    if (u === 'Both') return 'Both';
+  }
+
+  const type = String(pkg.type || '').toLowerCase();
+  const planKey = String(pkg.planKey || '').toLowerCase();
+  const name = String(pkg.name || '').toLowerCase();
+
+  if (
+    type.startsWith('dow_kmu') ||
+    planKey.includes('dow-kmu') ||
+    name.includes('dow') ||
+    name.includes('kmu') ||
+    name.includes('duhs')
+  ) {
+    return 'DOW/KMU';
+  }
+
+  if (
+    type === 'master_proff' ||
+    type === 'master_proff-free' ||
+    type === 'dow_kmu_master_proff' ||
+    type === 'dow_kmu_master_proff-free' ||
+    planKey === 'master-proff' ||
+    /proff/i.test(name)
+  ) {
+    if (name.includes('dow') || name.includes('kmu') || type.startsWith('dow_kmu')) return 'DOW/KMU';
+    if (name.includes('jsmu')) return 'Other';
+
+    // Single module / modules attached
+    if (Array.isArray(pkg.moduleIds) && pkg.moduleIds.length > 0) {
+      const firstMod = pkg.moduleIds[0];
+      if (firstMod && typeof firstMod === 'object' && firstMod.universityType) {
+        return firstMod.universityType;
+      }
+    }
+    return 'Other'; // Standard JSMU default
+  }
+
+  if (
+    type.startsWith('year_') ||
+    planKey.includes('half-year') ||
+    planKey.includes('full-year') ||
+    planKey.includes('year-full')
+  ) {
+    return 'Other';
+  }
+
+  return 'Other';
+}
+
 /** Return first-topic IDs (by createdAt) for a single module's subjects. */
 export async function getFirstTopicsForModule(moduleId) {
   if (!moduleId) return [];
@@ -180,12 +281,19 @@ export async function canAccessModule(userId, moduleId, moduleDocParam = null) {
   if (!modIdStr) return { allowed: false, reason: 'Module not found' };
 
   let mod = moduleDocParam;
-  const hasPopulatedYear = Boolean(mod && mod.year && typeof mod.year === 'object' && (mod.year.name || typeof mod.year.order === 'number'));
+  const hasPopulatedYear = Boolean(
+    mod && (
+      typeof mod.year === 'number' ||
+      (typeof mod.year === 'string' && !mongoose.Types.ObjectId.isValid(mod.year)) ||
+      (mod.year && typeof mod.year === 'object' && (mod.year.name || typeof mod.year.order === 'number'))
+    )
+  );
   if (!hasPopulatedYear) {
     mod = await Module.findById(modIdStr).populate('year').lean().catch(() => null);
   }
   if (!mod) return { allowed: false, reason: 'Module not found' };
 
+  const moduleUnivType = mod.universityType || 'Other';
   const isProffBuster = Boolean(
     mod.isProffBuster ||
     /proff/i.test(mod.name || '')
@@ -229,12 +337,28 @@ export async function canAccessModule(userId, moduleId, moduleDocParam = null) {
     const name = (pkg.name || '').toString();
     const planKey = pkg.planKey || '';
     const ptype = (pkg.type || '').toString();
+    const pkgUnivType = getPackageUniversityType(pkg);
+
+    // University compatibility check:
+    // Package university must match module university unless either is 'Both'
+    const isUnivCompatible =
+      moduleUnivType === 'Both' ||
+      pkgUnivType === 'Both' ||
+      moduleUnivType === pkgUnivType;
+
+    if (!isUnivCompatible) {
+      // Cross-university access is strictly disallowed
+      continue;
+    }
 
     const isMasterProffPkg =
       ptype === 'master_proff' ||
       ptype === 'master_proff-free' ||
+      ptype === 'dow_kmu_master_proff' ||
+      ptype === 'dow_kmu_master_proff-free' ||
       planKey === 'master-proff' ||
       /proff/i.test(name);
+
     const isFullYearPkg =
       ptype === 'year_full' ||
       ptype === 'dow_kmu_full_year' ||
@@ -253,7 +377,7 @@ export async function canAccessModule(userId, moduleId, moduleDocParam = null) {
           return { allowed: true };
         }
       }
-      // 2. Full-year package automatically includes Proff Buster for that academic year
+      // 2. Full-year package automatically includes Proff Buster for that academic year (strictly within own university)
       if (isFullYearPkg) {
         if (pkg.year != null && moduleYearNum != null && Number(pkg.year) === Number(moduleYearNum)) {
           return { allowed: true };
@@ -273,32 +397,98 @@ export async function canAccessModule(userId, moduleId, moduleDocParam = null) {
   return { allowed: false, reason: isProffBuster ? 'Proff Buster package required for this module' : 'No active package for this module' };
 }
 
-export async function canAccessProff(userId) {
+/**
+ * Validates Proff access considering user university, package university, payment, and validity status.
+ * targetUniversity can be 'jsmu' or 'other' / 'dow_kmu' / 'DOW/KMU'.
+ */
+export async function canAccessProff(userId, targetUniversity = null) {
   if (isDev()) return { allowed: true };
   if (await isReviewerUser(userId)) return { allowed: true };
+
   const user = await User.findById(userId).populate({ path: 'activePlanId' }).lean();
-  const plan = user?.activePlanId;
-  if (plan && ((plan.proffPapers && plan.proffPapers.length > 0) || plan.planKey === 'master-proff')) {
-    return { allowed: true };
+  if (!user) return { allowed: false, reason: 'User not found' };
+
+  const userUniv = getUserUniversityType(user);
+
+  // If a specific target university is requested, verify user's university matches
+  if (targetUniversity) {
+    const isTargetJsmu = String(targetUniversity).trim().toLowerCase() === 'jsmu';
+    const isTargetDowKmu = !isTargetJsmu; // 'other', 'dow_kmu', 'DOW/KMU', etc.
+
+    if (isTargetJsmu && userUniv === 'DOW/KMU') {
+      return { allowed: false, reason: 'DOW/KMU students cannot access JSMU Proff content.' };
+    }
+    if (isTargetDowKmu && userUniv === 'Other') {
+      return { allowed: false, reason: 'JSMU students cannot access DOW/KMU Proff content.' };
+    }
   }
+
+  // Legacy plan fallback (only for reviewer / specific plan matching user university)
+  const plan = user?.activePlanId;
+  if (plan && !plan.isFreeTrial && ((plan.proffPapers && plan.proffPapers.length > 0) || plan.planKey === 'master-proff')) {
+    if (!targetUniversity) return { allowed: true };
+    const isTargetJsmu = String(targetUniversity).trim().toLowerCase() === 'jsmu';
+    if ((isTargetJsmu && userUniv === 'Other') || (!isTargetJsmu && userUniv === 'DOW/KMU')) {
+      return { allowed: true };
+    }
+  }
+
   const now = new Date();
   const userPackages = await UserPackage.find({
     user: userId,
     status: 'active',
     $or: [{ expiresAt: { $gt: now } }, { expiresAt: { $exists: false } }, { expiresAt: null }],
   }).populate('package').lean();
+
   for (const up of userPackages) {
     const pkg = up.package;
     if (!pkg) continue;
+
+    // Free trial packages never grant full Proff access
+    if (isFreeTrialPackage(pkg)) continue;
+
+    const ptype = (pkg.type || '').toString();
+    const name = (pkg.name || '').toString();
+    const planKey = (pkg.planKey || '').toString();
+
     const isMasterProff =
-      pkg.type === 'master_proff' ||
-      pkg.type === 'master_proff-free' ||
-      pkg.planKey === 'master-proff' ||
-      /proff/i.test(pkg.name || '');
-    const isFullYear = pkg.type === 'year_full' || pkg.type === 'dow_kmu_full_year';
-    if (isMasterProff || isFullYear) {
-      return { allowed: true };
+      ptype === 'master_proff' ||
+      ptype === 'dow_kmu_master_proff' ||
+      planKey === 'master-proff' ||
+      /proff/i.test(name);
+
+    const isFullYear =
+      ptype === 'year_full' ||
+      ptype === 'dow_kmu_full_year';
+
+    if (!isMasterProff && !isFullYear) continue;
+
+    const pkgUniv = getPackageUniversityType(pkg);
+
+    // If target university is specified:
+    if (targetUniversity) {
+      const isTargetJsmu = String(targetUniversity).trim().toLowerCase() === 'jsmu';
+      if (isTargetJsmu) {
+        // Must be JSMU package (pkgUniv === 'Other') and user must not be DOW KMU
+        if (userUniv === 'Other' && (pkgUniv === 'Other' || (pkgUniv === 'Both' && isMasterProff))) {
+          return { allowed: true, university: 'jsmu' };
+        }
+      } else {
+        // Must be DOW KMU package (pkgUniv === 'DOW/KMU') and user must not be JSMU
+        if (userUniv === 'DOW/KMU' && (pkgUniv === 'DOW/KMU' || (pkgUniv === 'Both' && isMasterProff))) {
+          return { allowed: true, university: 'other' };
+        }
+      }
+    } else {
+      // No target specified: check if package matches user's university
+      if (userUniv === 'DOW/KMU' && (pkgUniv === 'DOW/KMU' || (pkgUniv === 'Both' && isMasterProff))) {
+        return { allowed: true, university: 'other' };
+      }
+      if (userUniv === 'Other' && (pkgUniv === 'Other' || (pkgUniv === 'Both' && isMasterProff))) {
+        return { allowed: true, university: 'jsmu' };
+      }
     }
   }
-  return { allowed: false };
+
+  return { allowed: false, reason: 'No active package for this university Proff' };
 }

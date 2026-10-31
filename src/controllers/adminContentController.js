@@ -29,6 +29,7 @@ import { normalizeMcqOption } from '../utils/mcqUtils.js';
 import { isTableBasedQuestion, validateAndNormalizeTableQuestion } from '../utils/tableQuestionValidator.js';
 import { FREE_TRIAL_DURATION_MS } from '../config/freeTrial.js';
 import mongoose from 'mongoose';
+import { ensureReviewerAccount } from '../utils/reviewerInit.js';
 
 // Programs (with years and modules count)
 export const listPrograms = async (req, res, next) => {
@@ -2579,6 +2580,17 @@ export const copyTopic = async (req, res, next) => {
     }
 
     res.status(201).json(newTop);
+  } catch (err) {
+    next(err);
+  }
+};
+/**
+ * Seed or ensure testing reviewer accounts for App Store and Google Play.
+ */
+export const seedReviewerAccountsEndpoint = async (req, res, next) => {
+  try {
+    const result = await ensureReviewerAccount(true);
+    res.json(result);
   } catch (err) {
     next(err);
   }

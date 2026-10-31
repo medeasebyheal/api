@@ -176,7 +176,7 @@ export const login = async (req, res, next) => {
     }
 
     const reviewerEmail = getReviewerEmail();
-    const isReviewer = (user.isReviewer === true || (user.email || '').toLowerCase().trim() === reviewerEmail) && (user.email || '').toLowerCase().trim() === reviewerEmail;
+    const isReviewer = Boolean(user.isReviewer === true || (user.email || '').toLowerCase().trim() === reviewerEmail);
 
     // 2FA / NEW DEVICE EMAIL VERIFICATION CHECK (Skipped exclusively for dedicated Google Play reviewer account)
     if (user.role === 'student' && deviceId && !isReviewer) {
@@ -654,9 +654,9 @@ export const deleteAccount = async (req, res, next) => {
 
     // Defensive check: Do not allow deletion of superadmin or dedicated Google Play reviewer account
     const reviewerEmail = getReviewerEmail();
-    const isReviewer =
-      (user.isReviewer === true || (user.email || '').toLowerCase().trim() === reviewerEmail) &&
-      (user.email || '').toLowerCase().trim() === reviewerEmail;
+    const isReviewer = Boolean(
+      user.isReviewer === true || (user.email || '').toLowerCase().trim() === reviewerEmail
+    );
 
     if (user.role === 'superadmin' || isReviewer) {
       return res.status(403).json({

@@ -2,7 +2,17 @@ import { Package } from '../models/Package.js';
 
 export const list = async (req, res, next) => {
   try {
-    const packages = await Package.find({ isActive: { $ne: false } })
+    const filter = { isActive: { $ne: false } };
+    if (req.query.universityType) {
+      const u = String(req.query.universityType).trim();
+      const isDowKmu = u === 'DOW/KMU' || u.toUpperCase() === 'DOW_KMU' || u.toLowerCase() === 'dow_kmu';
+      filter.$or = [
+        { universityType: isDowKmu ? 'DOW/KMU' : 'Other' },
+        { universityType: 'Both' },
+      ];
+    }
+
+    const packages = await Package.find(filter)
       .sort({ year: 1, part: 1 })
       .populate('moduleIds');
 

@@ -1,6 +1,7 @@
 import { Package } from '../models/Package.js';
 import { UserPackage } from '../models/UserPackage.js';
 import { User } from '../models/User.js';
+import { getUserUniversityType, getPackageUniversityType } from '../utils/access.js';
 
 function isHalfPackage(pkg) {
   return pkg.type === 'year_half_part1' || pkg.type === 'year_half_part2';
@@ -11,6 +12,33 @@ export const apply = async (req, res, next) => {
     const { packageId, academicDetails } = req.body;
     const pkg = await Package.findById(packageId);
     if (!pkg || pkg.isActive === false) return res.status(404).json({ message: 'Package not found or inactive' });
+
+    // Validate university restrictions
+    const userUniv = getUserUniversityType(req.user, academicDetails);
+    const pkgUniv = getPackageUniversityType(pkg);
+
+    const isMasterProff =
+      pkg.type === 'master_proff' ||
+      pkg.type === 'master_proff-free' ||
+      pkg.type === 'dow_kmu_master_proff' ||
+      pkg.type === 'dow_kmu_master_proff-free';
+
+    if (pkgUniv !== 'Both') {
+      if (pkgUniv === 'DOW/KMU' && userUniv === 'Other') {
+        return res.status(400).json({
+          message: isMasterProff
+            ? 'This Proff package is only available for DOW/KMU students.'
+            : 'This package is only available for DOW/KMU students.'
+        });
+      }
+      if (pkgUniv === 'Other' && userUniv === 'DOW/KMU') {
+        return res.status(400).json({
+          message: isMasterProff
+            ? 'This Proff package is only available for JSMU students.'
+            : 'This package is only available for JSMU students.'
+        });
+      }
+    }
 
     // If package has a year defined, ensure it doesn't violate rules with existing active packages.
     if (pkg.year != null) {
@@ -33,13 +61,12 @@ export const apply = async (req, res, next) => {
         }
 
         const isFullPkg = existingType === 'year_full' || existingType === 'dow_kmu_full_year';
-        const isMasterProff = pkg.type === 'master_proff' || pkg.type === 'master_proff-free';
 
         if (isMasterProff && isFullPkg) {
           return res.status(400).json({ message: 'Your full-year package already includes Proff Buster for this year.' });
         }
 
-        if (!isMasterProff && existingType !== 'master_proff' && isFullPkg) {
+        if (!isMasterProff && !existingType.includes('master_proff') && isFullPkg) {
           return res.status(400).json({ message: 'You already have a full-year package for this year.' });
         }
 
