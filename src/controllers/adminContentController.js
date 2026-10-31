@@ -154,6 +154,113 @@ export const deleteProgram = async (req, res, next) => {
   }
 };
 
+export const runMbbsMigration = async (req, res, next) => {
+  try {
+    // Step 1: Ensure canonical MBBS program exists
+    let mbbs = await Program.findOne({ $or: [{ code: 'MBBS' }, { name: 'MBBS' }] });
+    let createdMbbs = false;
+    if (!mbbs) {
+      mbbs = await Program.create({
+        name: 'MBBS',
+        code: 'MBBS',
+        description: 'Bachelor of Medicine, Bachelor of Surgery',
+        isActive: true,
+        isDefault: true,
+        durationYears: 5,
+        order: 1,
+      });
+      createdMbbs = true;
+    } else {
+      mbbs.code = 'MBBS';
+      mbbs.durationYears = 5;
+      mbbs.isDefault = true;
+      mbbs.isActive = true;
+      if (!mbbs.description) mbbs.description = 'Bachelor of Medicine, Bachelor of Surgery';
+      await mbbs.save();
+    }
+
+    // Step 2: Ensure BDS program parameters if present
+    let bds = await Program.findOne({ $or: [{ code: 'BDS' }, { name: 'BDS' }] });
+    if (bds) {
+      bds.code = 'BDS';
+      if (!bds.durationYears) bds.durationYears = 4;
+      if (!bds.description) bds.description = 'Bachelor of Dental Surgery';
+      bds.isDefault = false;
+      bds.isActive = true;
+      await bds.save();
+    }
+
+    // Step 3: Backfill Years without program
+    const yearsRes = await Year.updateMany(
+      { $or: [{ program: null }, { program: { $exists: false } }] },
+      { $set: { program: mbbs._id } }
+    );
+
+    // Step 4: Backfill Modules program reference from their Year
+    const years = await Year.find({}).lean();
+    const yearMap = new Map(years.map((y) => [String(y._id), y.program]));
+    const modules = await Module.find({}).lean();
+    let modulesUpdated = 0;
+    for (const m of modules) {
+      const parentProgram = yearMap.get(String(m.year)) || mbbs._id;
+      if (String(m.program) !== String(parentProgram)) {
+        await Module.updateOne({ _id: m._id }, { $set: { program: parentProgram } });
+        modulesUpdated++;
+      }
+    }
+
+    // Step 5: Backfill Packages without program
+    const pkgsRes = await Package.updateMany(
+      { $or: [{ program: null }, { program: { $exists: false } }] },
+      { $set: { program: mbbs._id } }
+    );
+
+    // Step 6: Backfill Users without program
+    const usersRes = await User.updateMany(
+      {
+        role: 'student',
+        $or: [{ program: null }, { program: { $exists: false } }],
+      },
+      {
+        $set: {
+          program: mbbs._id,
+          'academicDetails.programId': mbbs._id,
+          'academicDetails.programName': 'MBBS',
+        },
+      }
+    );
+
+    // Step 7: Verification counts
+    const [totalPrograms, orphanYears, orphanModules, orphanPkgs, orphanStudents] = await Promise.all([
+      Program.countDocuments({ deleted: { $ne: true } }),
+      Year.countDocuments({ $or: [{ program: null }, { program: { $exists: false } }], deleted: { $ne: true } }),
+      Module.countDocuments({ $or: [{ program: null }, { program: { $exists: false } }], deleted: { $ne: true } }),
+      Package.countDocuments({ $or: [{ program: null }, { program: { $exists: false } }], deleted: { $ne: true } }),
+      User.countDocuments({ role: 'student', $or: [{ program: null }, { program: { $exists: false } }], deleted: { $ne: true } }),
+    ]);
+
+    res.json({
+      success: true,
+      message: 'MBBS legacy data migration completed successfully',
+      stats: {
+        mbbsId: mbbs._id,
+        createdMbbs,
+        yearsBackfilled: yearsRes.modifiedCount || 0,
+        modulesSynced: modulesUpdated,
+        packagesBackfilled: pkgsRes.modifiedCount || 0,
+        studentsBackfilled: usersRes.modifiedCount || 0,
+        totalPrograms,
+        orphanYears,
+        orphanModules,
+        orphanPkgs,
+        orphanStudents,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
 // Years (with modulesCount when listing all)
 export const listYears = async (req, res, next) => {
   try {

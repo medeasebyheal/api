@@ -45,6 +45,7 @@ router.patch('/admins/:id/reset-password', requireRole('superadmin'), admin.rese
 
 router.get('/programs', admin.listPrograms);
 router.post('/programs', admin.createProgram);
+router.post('/programs/migrate-mbbs', admin.runMbbsMigration);
 router.put('/programs/:id', admin.updateProgram);
 router.delete('/programs/:id', admin.deleteProgram);
 
