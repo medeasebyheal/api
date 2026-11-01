@@ -41,7 +41,11 @@ export default {
 
     activeRequests++;
     try {
-      const response = await nodeHandler.fetch(request, env, ctx);
+      const reqHeaders = new Headers(request.headers);
+      reqHeaders.delete('if-none-match');
+      reqHeaders.delete('if-modified-since');
+      const freshRequest = new Request(request, { headers: reqHeaders });
+      const response = await nodeHandler.fetch(freshRequest, env, ctx);
       // If response already has the CORS header or no origin provided, return directly
       let finalResponse = response;
       if (isAllowed && !response.headers.has('Access-Control-Allow-Origin')) {

@@ -67,6 +67,9 @@ export const listYears = async (req, res, next) => {
     if (programId) query.program = programId;
 
     const years = await Year.find(query).sort({ order: 1, createdAt: 1 }).select('_id name order program').lean();
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
     res.json(years);
   } catch (err) {
     next(err);
@@ -113,7 +116,9 @@ export const listYearsWithModules = async (req, res, next) => {
       modules: modulesByYear[String(y._id)] || []
     }));
 
-    res.setHeader('Cache-Control', 'private, max-age=60, stale-while-revalidate=120');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
     res.json(result);
   } catch (err) {
     next(err);
@@ -138,7 +143,9 @@ export const listModules = async (req, res, next) => {
       )
     ).filter(Boolean);
 
-    res.setHeader('Cache-Control', 'private, max-age=60, stale-while-revalidate=120');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
     res.json(filteredModules);
   } catch (err) {
     next(err);
@@ -187,7 +194,9 @@ export const listSubjects = async (req, res, next) => {
       .select('_id name imageUrl mobileImageUrl module')
       .lean();
 
-    res.setHeader('Cache-Control', 'private, max-age=60, stale-while-revalidate=120');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
     res.json(subjects);
   } catch (err) {
     next(err);
@@ -252,7 +261,9 @@ export const listTopics = async (req, res, next) => {
     }));
 
     const hasMore = page * limit < total;
-    res.setHeader('Cache-Control', 'private, max-age=60, stale-while-revalidate=120');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
     res.json({ topics: topicsWithCounts, page, limit, total, totalPages: Math.ceil(total / limit), hasMore });
   } catch (err) {
     next(err);
@@ -443,7 +454,9 @@ export const listTopicResources = async (req, res, next) => {
       .sort({ createdAt: 1 })
       .lean();
 
-    res.setHeader('Cache-Control', 'private, max-age=60, stale-while-revalidate=120');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
     res.json(resolvePdfResources(resources));
   } catch (err) {
     next(err);
@@ -469,7 +482,9 @@ export const listSubjectResources = async (req, res, next) => {
       .sort({ createdAt: 1 })
       .lean();
 
-    res.setHeader('Cache-Control', 'private, max-age=60, stale-while-revalidate=120');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
     res.json(resolvePdfResources(resources));
   } catch (err) {
     next(err);
@@ -495,7 +510,9 @@ export const listModuleResources = async (req, res, next) => {
       .sort({ createdAt: 1 })
       .lean();
 
-    res.setHeader('Cache-Control', 'private, max-age=60, stale-while-revalidate=120');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
     res.json(resolvePdfResources(resources));
   } catch (err) {
     next(err);
@@ -509,7 +526,9 @@ export const listSubjectOneShotLectures = async (req, res, next) => {
       .sort({ createdAt: 1 })
       .lean();
 
-    res.setHeader('Cache-Control', 'private, max-age=60, stale-while-revalidate=120');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
     res.json(lectures);
   } catch (err) {
     next(err);
@@ -532,7 +551,9 @@ export const listModuleOspesPublic = async (req, res, next) => {
       .sort({ createdAt: 1 })
       .lean();
 
-    res.setHeader('Cache-Control', 'private, max-age=60, stale-while-revalidate=120');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
     res.json(ospes);
   } catch (err) {
     next(err);
@@ -546,7 +567,9 @@ export const listTopicOspesPublic = async (req, res, next) => {
       .sort({ createdAt: 1 })
       .lean();
 
-    res.setHeader('Cache-Control', 'private, max-age=60, stale-while-revalidate=120');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
     res.json(ospes);
   } catch (err) {
     next(err);

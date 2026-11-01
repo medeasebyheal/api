@@ -167,14 +167,25 @@ app.use((req, res, next) => {
   next();
 });
 
-// 3. Guarantee CORS headers on all outgoing responses for allowed origins
+// 3. Guarantee CORS headers on all outgoing responses for allowed origins & prevent 304 CORS stripping
 app.use((req, res, next) => {
+  // Strip incoming conditional headers so Vercel edge / Express never return 304 Not Modified
+  // (Vercel edge drops Access-Control-Allow-Origin on 304 responses, which triggers browser CORS errors)
+  delete req.headers['if-none-match'];
+  delete req.headers['if-modified-since'];
+
   const origin = req.headers.origin;
   if (origin && isOriginAllowed(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Credentials', 'true');
     res.setHeader('Vary', 'Origin');
   }
+
+  // Disable caching on API responses to guarantee fresh data and avoid 304 responses
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+
   next();
 });
 
