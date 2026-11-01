@@ -110,81 +110,71 @@ export const isOriginAllowed = (origin) => {
   return false;
 };
 
-const corsOptions = {
-  origin: (origin, callback) => {
-    if (isOriginAllowed(origin)) {
-      return callback(null, true);
-    }
-    // Disallowed origin: omit CORS headers without throwing an unhandled 500 error
-    callback(null, false);
-  },
-  credentials: true,
-  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: [
-    'Origin',
-    'X-Requested-With',
-    'Content-Type',
-    'Accept',
-    'Authorization',
-    'x-device-id',
-    'x-device-name',
-    'x-super-admin-secret',
-    'x-client-platform',
-    'x-app-platform',
-    'x-app-version',
-    'x-app-build',
-    'x-request-start',
-  ],
-  optionsSuccessStatus: 204,
-  maxAge: 86400, // 24 hours preflight cache
-};
+export const CORS_ALLOWED_HEADERS = [
+  'Content-Type',
+  'Authorization',
+  'Cache-Control',
+  'Pragma',
+  'Expires',
+  'If-None-Match',
+  'If-Modified-Since',
+  'Origin',
+  'Accept',
+  'X-Requested-With',
+  'x-device-id',
+  'x-device-name',
+  'x-super-admin-secret',
+  'x-client-platform',
+  'x-app-platform',
+  'x-app-version',
+  'x-app-build',
+  'x-request-start',
+];
 
-// 1. CORS middleware: applied first to all incoming requests
-app.use(cors(corsOptions));
+export const CORS_ALLOWED_METHODS = [
+  'GET',
+  'POST',
+  'PUT',
+  'PATCH',
+  'DELETE',
+  'OPTIONS',
+];
 
-// 2. Immediate preflight OPTIONS handling before database or body parsers
-app.options('*', cors(corsOptions));
-
-// Explicit preflight fallback responder to guarantee 204 without touching DB
+// Centralized CORS, preflight, and anti-304 middleware registered first
 app.use((req, res, next) => {
-  if (req.method === 'OPTIONS') {
-    const origin = req.headers.origin;
-    if (origin && isOriginAllowed(origin)) {
-      res.setHeader('Access-Control-Allow-Origin', origin);
-      res.setHeader('Access-Control-Allow-Credentials', 'true');
-      res.setHeader(
-        'Access-Control-Allow-Headers',
-        'Origin, X-Requested-With, Content-Type, Accept, Authorization, x-device-id, x-device-name, x-super-admin-secret, x-client-platform, x-app-platform, x-app-version, x-app-build, x-request-start'
-      );
-      res.setHeader(
-        'Access-Control-Allow-Methods',
-        'GET, POST, PUT, PATCH, DELETE, OPTIONS'
-      );
-      res.setHeader('Access-Control-Max-Age', '86400');
-    }
-    return res.sendStatus(204);
-  }
-  next();
-});
-
-// 3. Guarantee CORS headers on all outgoing responses for allowed origins & prevent 304 CORS stripping
-app.use((req, res, next) => {
-  // Strip incoming conditional headers so Vercel edge / Express never return 304 Not Modified
-  // (Vercel edge drops Access-Control-Allow-Origin on 304 responses, which triggers browser CORS errors)
+  // Strip incoming conditional cache headers to ensure Vercel edge / Express never return 304 without CORS
   delete req.headers['if-none-match'];
   delete req.headers['if-modified-since'];
 
   const origin = req.headers.origin;
-  if (origin && isOriginAllowed(origin)) {
+  const isAllowed = isOriginAllowed(origin);
+
+  if (origin && isAllowed) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Access-Control-Allow-Methods', CORS_ALLOWED_METHODS.join(', '));
+
+    // Permit requested preflight headers dynamically while providing the full whitelist fallback
+    const requestedHeaders = req.headers['access-control-request-headers'];
+    if (requestedHeaders) {
+      res.setHeader('Access-Control-Allow-Headers', requestedHeaders);
+    } else {
+      res.setHeader('Access-Control-Allow-Headers', CORS_ALLOWED_HEADERS.join(', '));
+    }
+
+    res.setHeader('Access-Control-Max-Age', '86400');
     res.setHeader('Vary', 'Origin');
   }
 
-  // Disable caching on API responses to guarantee fresh data and avoid 304 responses
+  // Prevent intermediate proxy/CDN caching from producing 304s without CORS
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('Expires', '0');
+
+  // Handle preflight OPTIONS immediately without touching DB or parsers
+  if (req.method === 'OPTIONS') {
+    return res.status(204).end();
+  }
 
   next();
 });

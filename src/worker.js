@@ -25,18 +25,18 @@ export default {
     const isAllowed = origin && typeof isOriginAllowed === 'function' ? isOriginAllowed(origin) : false;
 
     // Handle preflight OPTIONS immediately at Worker edge if needed
-    if (request.method === 'OPTIONS' && isAllowed) {
-      return new Response(null, {
-        status: 204,
-        headers: {
-          'Access-Control-Allow-Origin': origin,
-          'Access-Control-Allow-Credentials': 'true',
-          'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-          'Access-Control-Allow-Headers': 'Origin, X-Requested-With, Content-Type, Accept, Authorization, x-device-id, x-device-name, x-super-admin-secret, x-client-platform, x-app-platform, x-app-version, x-app-build, x-request-start',
-          'Access-Control-Max-Age': '86400',
-          'Vary': 'Origin',
-        },
-      });
+    if (request.method === 'OPTIONS') {
+      const headers = new Headers();
+      headers.set('Vary', 'Origin');
+      if (isAllowed) {
+        headers.set('Access-Control-Allow-Origin', origin);
+        headers.set('Access-Control-Allow-Credentials', 'true');
+        headers.set('Access-Control-Allow-Methods', CORS_ALLOWED_METHODS.join(', '));
+        const reqHeaders = request.headers.get('Access-Control-Request-Headers');
+        headers.set('Access-Control-Allow-Headers', reqHeaders || CORS_ALLOWED_HEADERS.join(', '));
+        headers.set('Access-Control-Max-Age', '86400');
+      }
+      return new Response(null, { status: 204, headers });
     }
 
     activeRequests++;
