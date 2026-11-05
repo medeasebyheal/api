@@ -7,7 +7,7 @@ import { Plan } from '../models/Plan.js';
 import { Package } from '../models/Package.js';
 import { OtpVerification } from '../models/OtpVerification.js';
 import { sendRegistrationConfirmation, sendOtpVerification, sendEmail, wrapEmailHtml } from '../utils/email.js';
-import { uploadToCloudinary } from '../config/cloudinary.js';
+import { uploadBufferToR2, deleteR2Object } from '../config/r2.js';
 import { Session } from '../models/Session.js';
 import { PasswordResetToken } from '../models/PasswordResetToken.js';
 import { Bookmark } from '../models/Bookmark.js';
@@ -566,10 +566,24 @@ export const getFreeTrialStatus = async (req, res, next) => {
 export const updateProfilePicture = async (req, res, next) => {
   try {
     if (!req.file) return res.status(400).json({ message: 'Profile image required' });
-    const result = await uploadToCloudinary(req.file.buffer, 'medease/avatars');
+    const result = await uploadBufferToR2({
+      buffer: req.file.buffer,
+      folder: 'avatars',
+      mimeType: req.file.mimetype,
+      originalName: req.file.originalname,
+    });
+    const existingUser = await User.findById(req.user._id).select('avatarUrl');
+    if (existingUser?.avatarUrl && (existingUser.avatarUrl.includes('blob.medeasebyheal.com') || existingUser.avatarUrl.includes('.r2.dev'))) {
+      try {
+        await deleteR2Object({ url: existingUser.avatarUrl });
+      } catch (delErr) {
+        console.warn('Failed to delete previous avatar from R2:', delErr);
+      }
+    }
+
     const user = await User.findByIdAndUpdate(
       req.user._id,
-      { avatarUrl: result.secure_url },
+      { avatarUrl: result.url },
       { new: true }
     ).select('-password');
     if (!user) return res.status(404).json({ message: 'User not found' });
@@ -663,6 +677,21 @@ export const deleteAccount = async (req, res, next) => {
       return res.status(403).json({
         message: 'This administrative or review account cannot be deleted.'
       });
+    }
+
+    // Permanently remove stored user images from Cloudflare R2
+    if (user.avatarUrl && (user.avatarUrl.includes('blob.medeasebyheal.com') || user.avatarUrl.includes('.r2.dev'))) {
+      try { await deleteR2Object({ url: user.avatarUrl }); } catch (_) {}
+    }
+    if (Payment?.db?.readyState === 1) {
+      try {
+        const userPayments = await Payment.find({ user: userId }).select('receiptUrl').lean();
+        for (const p of userPayments || []) {
+          if (p.receiptUrl && (p.receiptUrl.includes('blob.medeasebyheal.com') || p.receiptUrl.includes('.r2.dev'))) {
+            try { await deleteR2Object({ url: p.receiptUrl }); } catch (_) {}
+          }
+        }
+      } catch (_) {}
     }
 
     // Permanently remove all user-owned data across all collections

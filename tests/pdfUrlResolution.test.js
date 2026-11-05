@@ -37,9 +37,9 @@ test('PDF URL Resolution - isR2Pdf detection', () => {
   // Resource object with r2Key
   assert.equal(isR2Pdf({ r2Key: 'pdfs/test/doc.pdf' }), true);
 
-  // External URLs (Google Drive, Cloudinary) - should NOT be recognized as R2 PDF
+  // External URLs (Google Drive, third-party CDN) - should NOT be recognized as R2 PDF
   assert.equal(isR2Pdf('https://drive.google.com/file/d/1A2B3C4D/view'), false);
-  assert.equal(isR2Pdf('https://res.cloudinary.com/doangpmxa/image/upload/v1234/sample.jpg'), false);
+  assert.equal(isR2Pdf('https://example-cdn.com/image/upload/v1234/sample.jpg'), false);
   assert.equal(isR2Pdf('https://example.com/other-document.pdf'), false);
   assert.equal(isR2Pdf(null), false);
   assert.equal(isR2Pdf(''), false);

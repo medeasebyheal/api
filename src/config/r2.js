@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import {
   S3Client,
   PutObjectCommand,
@@ -60,6 +61,100 @@ export const getR2Client = () => {
 
 export const getR2BucketName = () => {
   return process.env.R2_BUCKET_NAME || 'medease';
+};
+
+export const getR2PublicHost = () => {
+  return (process.env.R2_PUBLIC_HOST || 'https://blob.medeasebyheal.com').replace(/\/+$/, '');
+};
+
+const MIME_EXTENSION_MAP = {
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'image/svg+xml': 'svg',
+  'image/avif': 'avif',
+  'image/heic': 'heic',
+  'image/bmp': 'bmp',
+  'application/pdf': 'pdf',
+};
+
+/**
+ * Upload an in-memory buffer directly to Cloudflare R2 bucket.
+ * Generates a public URL pointing to the custom Cloudflare R2 domain (https://blob.medeasebyheal.com).
+ * Falls back to local dev storage in ./data/uploads if R2 credentials are omitted in development.
+ */
+export const uploadBufferToR2 = async ({
+  buffer,
+  folder = 'resources',
+  fileName = null,
+  mimeType = 'image/jpeg',
+  originalName = null,
+}) => {
+  if (!buffer || !Buffer.isBuffer(buffer)) {
+    throw new Error('A valid file buffer is required for uploadBufferToR2');
+  }
+
+  // Determine file extension
+  let ext = '';
+  if (originalName) {
+    const origExt = path.extname(originalName).replace(/^\./, '').toLowerCase();
+    if (origExt) ext = origExt;
+  }
+  if (!ext && mimeType) {
+    ext = MIME_EXTENSION_MAP[mimeType.toLowerCase()] || 'jpg';
+  }
+  if (!ext) ext = 'jpg';
+
+  const cleanFolder = String(folder || 'resources').replace(/^\/+|\/+$/g, '');
+  const baseName = fileName ? String(fileName).replace(/^\/+/, '') : `${crypto.randomBytes(16).toString('hex')}.${ext}`;
+  const key = cleanFolder ? `${cleanFolder}/${baseName}` : baseName;
+
+  if (!isR2Configured()) {
+    const isDev = process.env.NODE_ENV !== 'production' && !process.env.CLOUDFLARE_WORKER;
+    if (isDev) {
+      const localPath = getDevUploadPath(key);
+      const parentDir = path.dirname(localPath);
+      if (!fs.existsSync(parentDir)) {
+        fs.mkdirSync(parentDir, { recursive: true });
+      }
+      fs.writeFileSync(localPath, buffer);
+      const port = process.env.PORT || 5000;
+      const host = process.env.LOCAL_API_HOST || `http://localhost:${port}`;
+      return {
+        key,
+        url: `${host}/api/documents/dev-file/${key}`,
+        bucket: 'local-dev',
+        contentType: mimeType,
+        size: buffer.length,
+      };
+    }
+    throw new Error('Cloudflare R2 credentials incomplete in environment.');
+  }
+
+  const s3 = getR2Client();
+  const bucket = getR2BucketName();
+  const command = new PutObjectCommand({
+    Bucket: bucket,
+    Key: key,
+    Body: buffer,
+    ContentType: mimeType || 'application/octet-stream',
+    CacheControl: 'public, max-age=31536000, immutable',
+  });
+
+  await s3.send(command);
+
+  const publicHost = getR2PublicHost();
+  const url = `${publicHost}/${key}`;
+
+  return {
+    key,
+    url,
+    bucket,
+    contentType: mimeType,
+    size: buffer.length,
+  };
 };
 
 /**
@@ -136,10 +231,19 @@ export const checkR2ObjectExists = async ({ key }) => {
 
 /**
  * Delete an object from R2 (or local dev storage).
+ * Accepts either { key } or { url }.
  */
-export const deleteR2Object = async ({ key }) => {
+export const deleteR2Object = async ({ key, url }) => {
+  let targetKey = key;
+  if (!targetKey && typeof url === 'string') {
+    // Extract key from URL: e.g. https://blob.medeasebyheal.com/avatars/abc.jpg -> avatars/abc.jpg
+    targetKey = url.replace(/^https?:\/\/[^/]+\//, '').replace(/^\/+/, '');
+  }
+
+  if (!targetKey) return false;
+
   if (!isR2Configured()) {
-    const localPath = getDevUploadPath(key);
+    const localPath = getDevUploadPath(targetKey);
     if (fs.existsSync(localPath)) {
       try {
         fs.unlinkSync(localPath);
@@ -148,12 +252,19 @@ export const deleteR2Object = async ({ key }) => {
     return true;
   }
 
-  const s3 = getR2Client();
-  const bucket = getR2BucketName();
-  const command = new DeleteObjectCommand({
-    Bucket: bucket,
-    Key: key,
-  });
-  await s3.send(command);
-  return true;
+  try {
+    const s3 = getR2Client();
+    const bucket = getR2BucketName();
+    const command = new DeleteObjectCommand({
+      Bucket: bucket,
+      Key: targetKey,
+    });
+    await s3.send(command);
+    return true;
+  } catch (err) {
+    if (err.name === 'NotFound' || err.$metadata?.httpStatusCode === 404) {
+      return true;
+    }
+    throw err;
+  }
 };

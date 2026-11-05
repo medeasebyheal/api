@@ -23,7 +23,7 @@ In the Vercel project: **Settings → Environment Variables**. Add the same vari
 | `GMAIL_USER` | No | For sending emails |
 | `GMAIL_APP_PASSWORD` | No | Gmail app password |
 | `SUPER_ADMIN_SECRET` | No | Only if using create-admin API |
-| `CLOUDINARY_*` | No | If using Cloudinary uploads |
+| `R2_*` | Yes | Cloudflare R2 storage credentials (R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME, R2_PUBLIC_HOST) |
 
 ## 4. Deploy
 

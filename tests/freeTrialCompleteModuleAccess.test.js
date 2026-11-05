@@ -413,4 +413,8 @@ describe('Free Trial Complete Module Access: OSPEs, Multi-Topic, Resources & Sec
     assert.strictEqual(top1Trial.allowed, true, 'Topic 1 trial access allowed');
     assert.strictEqual(top2Trial.allowed, true, 'Topic 2 trial access allowed');
   });
+
+  after(async () => {
+    await mongoose.disconnect();
+  });
 });

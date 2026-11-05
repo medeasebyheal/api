@@ -2,9 +2,10 @@ import { Router } from 'express';
 import { auth, requireRole } from '../middleware/auth.js';
 import { parseMcqRateLimiter } from '../middleware/rateLimitParse.js';
 import multer from 'multer';
-import { uploadToCloudinary } from '../config/cloudinary.js';
+import { uploadBufferToR2 } from '../config/r2.js';
 import * as admin from '../controllers/adminContentController.js';
 import * as analytics from '../controllers/adminAnalyticsController.js';
+import * as migration from '../controllers/adminMigrationController.js';
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
 const uploadPdf = multer({ storage: multer.memoryStorage(), limits: { fileSize: 105 * 1024 * 1024 } });
@@ -16,8 +17,8 @@ router.use(requireRole('admin'));
 router.post('/upload-image', upload.single('image'), async (req, res, next) => {
   try {
     if (!req.file) return res.status(400).json({ message: 'Image file required' });
-    const result = await uploadToCloudinary(req.file.buffer, 'medease/resources');
-    res.json({ url: result.secure_url });
+    const result = await uploadBufferToR2({ buffer: req.file.buffer, folder: 'resources', mimeType: req.file.mimetype, originalName: req.file.originalname });
+    res.json({ url: result.url });
   } catch (err) {
     next(err);
   }
@@ -100,6 +101,9 @@ router.post('/mcqs/clean-options', admin.cleanMcqsOptions);
 router.post('/mcqs/migrate-text-to-guess', admin.migrateTextToGuessUntilCorrect);
 router.post('/free-trial/activate-all', requireRole('superadmin'), admin.activateFreeTrialForAllUsers);
 router.post('/seed-reviewer-accounts', admin.seedReviewerAccountsEndpoint);
+router.get('/migration/r2/status', migration.getR2MigrationStatus);
+router.post('/migration/r2/dry-run', migration.dryRunR2Migration);
+router.post('/migration/r2/perform', migration.performR2Migration);
 
 router.get('/subjects/:subjectId/one-shot-lectures', admin.listOneShotLectures);
 router.post('/subjects/:subjectId/one-shot-lectures', admin.createOneShotLecture);
@@ -164,8 +168,11 @@ router.get('/packages', admin.listPackagesAdmin);
 router.post('/packages', admin.createPackage);
 router.put('/packages/:id', admin.updatePackage);
 router.delete('/packages/:id', admin.deletePackage);
+router.post('/packages/run-university-migration', admin.runPackageUniversityMigration);
 
 router.get('/promo-codes', admin.listPromoCodes);
+router.get('/promo-codes/purchase-summary', admin.getPromoCodesSummaryStats);
+router.get('/promo-codes/:id/purchases', admin.getPromoCodePurchases);
 router.post('/promo-codes', admin.createPromoCode);
 router.put('/promo-codes/:id', admin.updatePromoCode);
 router.delete('/promo-codes/:id', admin.deletePromoCode);

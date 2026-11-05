@@ -11,7 +11,7 @@ const subjectResourceSchema = new mongoose.Schema(
     originalFileName: { type: String, trim: true },
     fileSize: { type: Number },
     contentType: { type: String, default: 'application/pdf' },
-    storageProvider: { type: String, enum: ['r2', 'cloudinary', 'external', 'local'], default: 'external' },
+    storageProvider: { type: String, enum: ['r2', 'external', 'local'], default: 'r2' },
     mobileOnly: { type: Boolean, default: false },
     renderingMode: { type: String, enum: ['pdf', 'images'], default: 'pdf' },
     status: { type: String, enum: ['draft', 'uploading', 'ready', 'published'], default: 'published' },

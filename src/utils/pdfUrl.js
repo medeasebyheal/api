@@ -17,7 +17,7 @@ export const getDevHost = () => {
 
 /**
  * Checks whether an input string or resource object represents an R2-hosted PDF.
- * Preserves non-PDF assets (images, videos, etc.) and external links (Google Drive, Cloudinary).
+ * Preserves non-PDF assets (images, videos, etc.) and external links (Google Drive, external CDN).
  *
  * @param {string | object | null | undefined} input
  * @returns {boolean}
@@ -164,7 +164,7 @@ export const getPdfUrlPair = (input) => {
  * - Its `url` field uses the primary domain (blob.medeasebyheal.com) for R2 PDFs
  * - Its `fallbackUrl` field contains the fallback domain (pub-09a88d027c704c5f9be381b0326d6379.r2.dev)
  * - Its `r2Key` is guaranteed to be set if it is an R2 PDF
- * - Non-R2 assets (Google Drive, Cloudinary) remain unmodified
+ * - Non-R2 assets (Google Drive, external URLs) remain unmodified
  *
  * @param {object | null | undefined} resource
  * @returns {object | null | undefined}

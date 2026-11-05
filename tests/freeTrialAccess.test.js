@@ -366,4 +366,8 @@ describe('Free Trial System: Academic Year Scoping, Mappings & Access Control', 
     await Package.deleteOne({ _id: paidPkg._id });
     await UserPackage.deleteMany({ user: userYear1._id, package: paidPkg._id });
   });
+
+  after(async () => {
+    await mongoose.disconnect();
+  });
 });

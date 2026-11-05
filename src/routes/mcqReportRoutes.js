@@ -9,7 +9,7 @@ import {
 } from '../controllers/mcqReportController.js';
 
 import multer from 'multer';
-import { uploadToCloudinary } from '../config/cloudinary.js';
+import { uploadBufferToR2 } from '../config/r2.js';
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -18,7 +18,7 @@ const upload = multer({
 
 const router = express.Router();
 
-// Upload image route (returns Blob/Cloudinary URL)
+// Upload image route (returns Cloudflare R2 URL)
 router.post(
   '/upload-image',
   auth,
@@ -36,8 +36,8 @@ router.post(
   async (req, res, next) => {
     try {
       if (!req.file) return res.status(400).json({ message: 'Image file required' });
-      const result = await uploadToCloudinary(req.file.buffer, 'medease/reports');
-      res.json({ url: result.secure_url });
+      const result = await uploadBufferToR2({ buffer: req.file.buffer, folder: 'reports', mimeType: req.file.mimetype, originalName: req.file.originalname });
+      res.json({ url: result.url });
     } catch (err) {
       next(err);
     }

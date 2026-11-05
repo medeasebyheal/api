@@ -1,5 +1,6 @@
 import { Payment } from '../models/Payment.js';
 import { PromoCode } from '../models/PromoCode.js';
+import { PromoCodePurchase } from '../models/PromoCodePurchase.js';
 import { UserPackage } from '../models/UserPackage.js';
 import { User } from '../models/User.js';
 import { Package } from '../models/Package.js';
@@ -96,36 +97,47 @@ export const create = async (req, res, next) => {
       }
     }
 
-    // Client sends `amount` as the checkout total (after promo on the UI). When a promo code is
-    // present we must base the discount on package price — same as /promo-codes/validate — not on
-    // the submitted amount, or the discount would be applied twice and stored amount would not
-    // match what the user saw at checkout.
+    // Backend-calculated prices and discounts to guarantee financial integrity
     const pkgPrice = Number(pkg.price) || 0;
     const submittedAmount = Number(amount);
     const originalAmount = promoCodeInput ? pkgPrice : (Number.isFinite(submittedAmount) && submittedAmount >= 0 ? submittedAmount : pkgPrice);
+    let discountAmount = 0;
     let finalAmount = originalAmount;
     let appliedPromoId = null;
+    let promoSnapshot = null;
 
     if (promoCodeInput) {
       const promo = await PromoCode.findOne({
         code: String(promoCodeInput).trim().toUpperCase(),
+        deleted: { $ne: true },
       }).lean();
 
       if (promo && promo.isActive) {
         const now = new Date();
 
         if ((!promo.validFrom || now >= promo.validFrom) && (!promo.validTo || now <= promo.validTo)) {
-          if (promo.usageLimit == null || promo.usageCount < promo.usageLimit) {
+          if (promo.usageLimit == null || (promo.usageCount || 0) < promo.usageLimit) {
             const discount = promo.discountType === 'fixed'
               ? Math.min(promo.discountValue, originalAmount)
               : (originalAmount * promo.discountValue) / 100;
 
+            discountAmount = discount;
             finalAmount = Math.max(0, originalAmount - discount);
             appliedPromoId = promo._id;
+            promoSnapshot = {
+              code: promo.code,
+              discountType: promo.discountType,
+              discountValue: promo.discountValue,
+            };
           }
         }
       }
     }
+
+    const packageSnapshot = {
+      name: pkg.name,
+      price: pkgPrice,
+    };
 
     const academicDetails =
       institution != null || college != null || rollNumber != null || batch != null || year != null || part != null
@@ -160,16 +172,18 @@ export const create = async (req, res, next) => {
       package: packageId,
       amount: finalAmount,
       originalAmount: appliedPromoId ? originalAmount : undefined,
+      discountAmount: appliedPromoId ? discountAmount : 0,
       promoCode: appliedPromoId,
+      promoCodeSnapshot: appliedPromoId ? promoSnapshot : undefined,
+      packageSnapshot,
       receiptUrl,
       subscriptionId,
       status: 'pending',
       ...(academicDetails && { academicDetails }),
     });
 
-    if (appliedPromoId) {
-      await PromoCode.findByIdAndUpdate(appliedPromoId, { $inc: { usageCount: 1 } });
-    }
+    // NOTE: PromoCode usageCount is NOT incremented here.
+    // It is ONLY incremented when the payment is confirmed and approved by admin.
 
     await sendPaymentReceived(req.user.email, req.user.name, subscriptionId);
 
@@ -195,6 +209,7 @@ export const list = async (req, res, next) => {
     const payments = await Payment.find(filter)
       .populate('user', 'name email')
       .populate('package')
+      .populate('promoCode', 'code discountType discountValue')
       .sort({ createdAt: -1 })
       .lean();
 
@@ -312,6 +327,52 @@ export const verify = async (req, res, next) => {
 
       await user.save();
 
+      // Track promo code purchase after successful payment and confirmed package activation
+      if (payment.promoCode) {
+        const promo = await PromoCode.findById(payment.promoCode);
+        const originalPrice = payment.originalAmount != null
+          ? payment.originalAmount
+          : (payment.packageSnapshot?.price || pkg?.price || payment.amount);
+        const discountAmount = payment.discountAmount != null
+          ? payment.discountAmount
+          : Math.max(0, originalPrice - payment.amount);
+        const finalAmount = payment.amount;
+
+        const promoCodeString = payment.promoCodeSnapshot?.code || promo?.code || 'PROMO';
+        const discountType = payment.promoCodeSnapshot?.discountType || promo?.discountType || 'fixed';
+        const discountValue = payment.promoCodeSnapshot?.discountValue ?? (promo?.discountValue || 0);
+
+        // Record historical snapshot idempotently to prevent duplicate records
+        await PromoCodePurchase.findOneAndUpdate(
+          { payment: payment._id },
+          {
+            $set: {
+              promoCode: payment.promoCode,
+              promoCodeString,
+              discountType,
+              discountValue,
+              user: payment.user._id,
+              userName: payment.user.name || 'Student',
+              userEmail: payment.user.email || '',
+              package: pkg?._id || payment.package,
+              packageName: payment.packageSnapshot?.name || pkg?.name || 'Package',
+              originalPrice,
+              discountAmount,
+              finalAmount,
+              transactionId: payment.subscriptionId || String(payment._id),
+              purchaseDate: payment.verifiedAt || new Date(),
+              paymentStatus: 'successful',
+            },
+          },
+          { upsert: true, new: true, setDefaultsOnInsert: true }
+        );
+
+        // Increment promo code usage count atomically on successful activation
+        await PromoCode.findByIdAndUpdate(payment.promoCode, {
+          $inc: { usageCount: 1 },
+        });
+      }
+
       await sendPaymentApproved(payment.user.email, payment.user.name, payment.subscriptionId);
     } else {
       await sendPaymentRejected(payment.user.email, payment.user.name, rejectionReason);
@@ -319,9 +380,65 @@ export const verify = async (req, res, next) => {
 
     const updated = await Payment.findById(payment._id)
       .populate('user', 'name email')
-      .populate('package');
+      .populate('package')
+      .populate('promoCode');
 
     res.json(updated);
+  } catch (err) {
+    next(err);
+  }
+};
+
+// Admin refund handling
+export const refund = async (req, res, next) => {
+  try {
+    const { reason } = req.body;
+    const payment = await Payment.findById(req.params.id)
+      .populate('user')
+      .populate('package');
+
+    if (!payment) return res.status(404).json({ message: 'Payment not found' });
+
+    if (payment.status !== 'approved') {
+      return res.status(400).json({ message: 'Only approved payments can be refunded' });
+    }
+
+    payment.status = 'refunded';
+    payment.refundedAt = new Date();
+    payment.refundReason = reason || 'Admin refund';
+    await payment.save();
+
+    // Deactivate user package
+    await UserPackage.updateMany(
+      { user: payment.user._id, package: payment.package._id, status: 'active' },
+      { status: 'expired' }
+    );
+
+    // Update promo purchase record if one exists
+    if (payment.promoCode) {
+      await PromoCodePurchase.findOneAndUpdate(
+        { payment: payment._id },
+        {
+          $set: {
+            paymentStatus: 'refunded',
+            refundedAt: new Date(),
+            refundReason: reason || 'Admin refund',
+          },
+        }
+      );
+
+      // Decrement promo code usage
+      await PromoCode.findByIdAndUpdate(payment.promoCode, {
+        $inc: { usageCount: -1 },
+      });
+    }
+
+    const updated = await Payment.findById(payment._id)
+      .populate('user', 'name email')
+      .populate('package')
+      .populate('promoCode');
+
+    res.json({ message: 'Payment refunded successfully', payment: updated });
   } catch (err) {
     next(err);
   }

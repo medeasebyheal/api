@@ -65,7 +65,6 @@ export const connectDB = async () => {
     .connect(mongoUri, opts)
     .then((m) => {
       console.log(`MongoDB connected: ${m.connection.host}`);
-      import('../utils/packageMigration.js').then((mod) => mod.ensurePackageUniversityIntegrity()).catch(() => {});
 
       m.connection.on('disconnected', () => {
         console.warn('MongoDB disconnected. Clearing cached connection.');

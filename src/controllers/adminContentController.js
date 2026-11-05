@@ -16,6 +16,7 @@ import { ProffMcq } from '../models/ProffMcq.js';
 import { ProffOspe } from '../models/ProffOspe.js';
 import { Package } from '../models/Package.js';
 import { PromoCode } from '../models/PromoCode.js';
+import { PromoCodePurchase } from '../models/PromoCodePurchase.js';
 import { User } from '../models/User.js';
 import { UserPackage } from '../models/UserPackage.js';
 import { Payment } from '../models/Payment.js';
@@ -979,15 +980,22 @@ export const createTopicResource = async (req, res, next) => {
     if (type !== 'pdf' && type !== 'link') return res.status(400).json({ message: 'type must be pdf or link' });
 
     let url = bodyUrl && bodyUrl.trim();
+    let uploadedR2Key;
     if (type === 'pdf' && req.file?.buffer) {
-      const { uploadRawToCloudinary } = await import('../config/cloudinary.js');
-      const result = await uploadRawToCloudinary(req.file.buffer, 'medease/topic-resources');
-      url = result.secure_url;
+      const { uploadBufferToR2 } = await import('../config/r2.js');
+      const result = await uploadBufferToR2({
+        buffer: req.file.buffer,
+        folder: 'topic-resources',
+        mimeType: 'application/pdf',
+        originalName: req.file.originalname,
+      });
+      url = result.url;
+      uploadedR2Key = result.key;
     }
     if (!url) return res.status(400).json({ message: type === 'pdf' ? 'PDF file or url required' : 'url required for link' });
 
-    const isR2 = isR2Pdf(url);
-    const key = isR2 ? extractR2PdfKey(url) : undefined;
+    const isR2 = Boolean(uploadedR2Key) || isR2Pdf(url);
+    const key = uploadedR2Key || (isR2 ? extractR2PdfKey(url) : undefined);
     const isExternal = !isR2 && typeof url === 'string' && (url.startsWith('http://') || url.startsWith('https://'));
     const resource = await TopicResource.create({
       topic: req.params.topicId,
@@ -1079,15 +1087,22 @@ export const createSubjectResource = async (req, res, next) => {
     if (type !== 'pdf' && type !== 'link') return res.status(400).json({ message: 'type must be pdf or link' });
 
     let url = bodyUrl && bodyUrl.trim();
+    let uploadedR2Key;
     if (type === 'pdf' && req.file?.buffer) {
-      const { uploadRawToCloudinary } = await import('../config/cloudinary.js');
-      const result = await uploadRawToCloudinary(req.file.buffer, 'medease/subject-resources');
-      url = result.secure_url;
+      const { uploadBufferToR2 } = await import('../config/r2.js');
+      const result = await uploadBufferToR2({
+        buffer: req.file.buffer,
+        folder: 'subject-resources',
+        mimeType: 'application/pdf',
+        originalName: req.file.originalname,
+      });
+      url = result.url;
+      uploadedR2Key = result.key;
     }
     if (!url) return res.status(400).json({ message: type === 'pdf' ? 'PDF file or url required' : 'url required for link' });
 
-    const isR2 = isR2Pdf(url);
-    const key = isR2 ? extractR2PdfKey(url) : undefined;
+    const isR2 = Boolean(uploadedR2Key) || isR2Pdf(url);
+    const key = uploadedR2Key || (isR2 ? extractR2PdfKey(url) : undefined);
     const isExternal = !isR2 && typeof url === 'string' && (url.startsWith('http://') || url.startsWith('https://'));
     const resource = await SubjectResource.create({
       subject: req.params.subjectId,
@@ -1179,15 +1194,22 @@ export const createModuleResource = async (req, res, next) => {
     if (type !== 'pdf' && type !== 'link') return res.status(400).json({ message: 'type must be pdf or link' });
 
     let url = bodyUrl && bodyUrl.trim();
+    let uploadedR2Key;
     if (type === 'pdf' && req.file?.buffer) {
-      const { uploadRawToCloudinary } = await import('../config/cloudinary.js');
-      const result = await uploadRawToCloudinary(req.file.buffer, 'medease/module-resources');
-      url = result.secure_url;
+      const { uploadBufferToR2 } = await import('../config/r2.js');
+      const result = await uploadBufferToR2({
+        buffer: req.file.buffer,
+        folder: 'module-resources',
+        mimeType: 'application/pdf',
+        originalName: req.file.originalname,
+      });
+      url = result.url;
+      uploadedR2Key = result.key;
     }
     if (!url) return res.status(400).json({ message: type === 'pdf' ? 'PDF file or url required' : 'url required for link' });
 
-    const isR2 = isR2Pdf(url);
-    const key = isR2 ? extractR2PdfKey(url) : undefined;
+    const isR2 = Boolean(uploadedR2Key) || isR2Pdf(url);
+    const key = uploadedR2Key || (isR2 ? extractR2PdfKey(url) : undefined);
     const isExternal = !isR2 && typeof url === 'string' && (url.startsWith('http://') || url.startsWith('https://'));
     const resource = await ModuleResource.create({
       module: req.params.moduleId,
@@ -2293,6 +2315,170 @@ export const deletePromoCode = async (req, res, next) => {
   }
 };
 
+// Admin promo codes purchase stats & reporting
+export const getPromoCodesSummaryStats = async (req, res, next) => {
+  try {
+    const stats = await PromoCodePurchase.aggregate([
+      {
+        $group: {
+          _id: '$promoCode',
+          totalPurchases: { $sum: 1 },
+          successfulPurchases: {
+            $sum: { $cond: [{ $eq: ['$paymentStatus', 'successful'] }, 1, 0] },
+          },
+          packagesSold: {
+            $sum: { $cond: [{ $eq: ['$paymentStatus', 'successful'] }, 1, 0] },
+          },
+          refundedPurchases: {
+            $sum: { $cond: [{ $eq: ['$paymentStatus', 'refunded'] }, 1, 0] },
+          },
+          totalOriginalValue: {
+            $sum: { $cond: [{ $eq: ['$paymentStatus', 'successful'] }, '$originalPrice', 0] },
+          },
+          totalDiscounts: {
+            $sum: { $cond: [{ $eq: ['$paymentStatus', 'successful'] }, '$discountAmount', 0] },
+          },
+          totalRevenue: {
+            $sum: { $cond: [{ $eq: ['$paymentStatus', 'successful'] }, '$finalAmount', 0] },
+          },
+        },
+      },
+    ]);
+
+    const statsMap = {};
+    for (const s of stats) {
+      if (s._id) {
+        statsMap[String(s._id)] = {
+          totalPurchases: s.totalPurchases || 0,
+          successfulPurchases: s.successfulPurchases || 0,
+          packagesSold: s.packagesSold || 0,
+          refundedPurchases: s.refundedPurchases || 0,
+          totalOriginalValue: s.totalOriginalValue || 0,
+          totalDiscounts: s.totalDiscounts || 0,
+          totalRevenue: s.totalRevenue || 0,
+        };
+      }
+    }
+
+    res.json(statsMap);
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const getPromoCodePurchases = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const promo = await PromoCode.findById(id).lean();
+    if (!promo) return res.status(404).json({ message: 'Promo code not found' });
+
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.max(1, Math.min(100, parseInt(req.query.limit, 10) || 10));
+    const skip = (page - 1) * limit;
+
+    const query = { promoCode: promo._id };
+
+    // Filter by package
+    if (req.query.packageId) {
+      query.package = req.query.packageId;
+    }
+
+    // Filter by payment status
+    if (req.query.status && ['successful', 'refunded'].includes(req.query.status)) {
+      query.paymentStatus = req.query.status;
+    }
+
+    // Filter by purchase date
+    if (req.query.startDate || req.query.endDate) {
+      query.purchaseDate = {};
+      if (req.query.startDate) {
+        query.purchaseDate.$gte = new Date(req.query.startDate);
+      }
+      if (req.query.endDate) {
+        const end = new Date(req.query.endDate);
+        end.setHours(23, 59, 59, 999);
+        query.purchaseDate.$lte = end;
+      }
+    }
+
+    // Search by student name or email
+    if (req.query.search) {
+      const q = String(req.query.search).trim();
+      const regex = new RegExp(q, 'i');
+      query.$or = [{ userName: regex }, { userEmail: regex }];
+    }
+
+    const total = await PromoCodePurchase.countDocuments(query);
+
+    const purchases = await PromoCodePurchase.find(query)
+      .sort({ purchaseDate: -1 })
+      .skip(skip)
+      .limit(limit)
+      .lean();
+
+    // Summary metrics for this promo code
+    const summaryAgg = await PromoCodePurchase.aggregate([
+      { $match: { promoCode: promo._id } },
+      {
+        $group: {
+          _id: null,
+          totalPurchases: { $sum: 1 },
+          successfulPurchases: {
+            $sum: { $cond: [{ $eq: ['$paymentStatus', 'successful'] }, 1, 0] },
+          },
+          packagesSold: {
+            $sum: { $cond: [{ $eq: ['$paymentStatus', 'successful'] }, 1, 0] },
+          },
+          refundedCount: {
+            $sum: { $cond: [{ $eq: ['$paymentStatus', 'refunded'] }, 1, 0] },
+          },
+          totalOriginalValue: {
+            $sum: { $cond: [{ $eq: ['$paymentStatus', 'successful'] }, '$originalPrice', 0] },
+          },
+          totalDiscounts: {
+            $sum: { $cond: [{ $eq: ['$paymentStatus', 'successful'] }, '$discountAmount', 0] },
+          },
+          totalRevenue: {
+            $sum: { $cond: [{ $eq: ['$paymentStatus', 'successful'] }, '$finalAmount', 0] },
+          },
+        },
+      },
+    ]);
+
+    const summary = summaryAgg[0] || {
+      totalPurchases: 0,
+      successfulPurchases: 0,
+      packagesSold: 0,
+      refundedCount: 0,
+      totalOriginalValue: 0,
+      totalDiscounts: 0,
+      totalRevenue: 0,
+    };
+
+    // Distinct packages purchased under this promo code for filter dropdown
+    const distinctPackageIds = await PromoCodePurchase.distinct('package', { promoCode: promo._id });
+    const packages = await Package.find({ _id: { $in: distinctPackageIds } })
+      .select('name price')
+      .lean();
+
+    res.json({
+      promoCode: promo,
+      summary,
+      purchases,
+      packages,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+
 /** One-time admin action: assign all free-trial style packages to all student users. */
 export const activateFreeTrialForAllUsers = async (req, res, next) => {
   try {
@@ -2767,6 +2953,20 @@ export const seedReviewerAccountsEndpoint = async (req, res, next) => {
   try {
     const result = await ensureReviewerAccount(true);
     res.json(result);
+  } catch (err) {
+    next(err);
+  }
+};
+
+
+export const runPackageUniversityMigration = async (req, res, next) => {
+  try {
+    const { ensurePackageUniversityIntegrity } = await import('../utils/packageMigration.js');
+    const result = await ensurePackageUniversityIntegrity(true);
+    res.json({
+      message: 'Package university integrity migration executed successfully',
+      result,
+    });
   } catch (err) {
     next(err);
   }
