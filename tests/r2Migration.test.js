@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   resolveR2Url,
   replaceUrlsInDocument,
+  cleanR2Url,
+  isMalformedR2Url,
 } from '../src/services/r2MigrationService.js';
 
 describe('R2 Database Migration Service', () => {
@@ -19,7 +21,7 @@ describe('R2 Database Migration Service', () => {
     },
   };
 
-  it('leaves non-Cloudinary URLs untouched', () => {
+  it('leaves non-Cloudinary clean URLs untouched', () => {
     const original = 'https://blob.medeasebyheal.com/resources/already_r2.jpg';
     const res = resolveR2Url(original, mockMapping);
     assert.equal(res.url, original);
@@ -58,6 +60,25 @@ describe('R2 Database Migration Service', () => {
     assert.equal(res.strategy, 'pattern_fallback');
   });
 
+  it('detects and cleans double-https URLs matching the user issue', () => {
+    const broken = 'https://https//blob.medeasebyheal.com/receipts/cvrwlskou7dzkthekctz.jpg';
+    assert.equal(isMalformedR2Url(broken), true);
+    const cleaned = cleanR2Url(broken);
+    assert.equal(cleaned, 'https://blob.medeasebyheal.com/receipts/cvrwlskou7dzkthekctz.jpg');
+
+    const res = resolveR2Url(broken, mockMapping);
+    assert.equal(res.url, 'https://blob.medeasebyheal.com/receipts/cvrwlskou7dzkthekctz.jpg');
+    assert.equal(res.matched, true);
+    assert.equal(res.strategy, 'repaired_malformed_url');
+  });
+
+  it('cleans various protocol anomalies', () => {
+    assert.equal(cleanR2Url('https://https://blob.medeasebyheal.com/test.jpg'), 'https://blob.medeasebyheal.com/test.jpg');
+    assert.equal(cleanR2Url('https//blob.medeasebyheal.com/test.jpg'), 'https://blob.medeasebyheal.com/test.jpg');
+    assert.equal(cleanR2Url('http://http//blob.medeasebyheal.com/test.jpg'), 'https://blob.medeasebyheal.com/test.jpg');
+    assert.equal(cleanR2Url('http://https://blob.medeasebyheal.com/test.jpg'), 'https://blob.medeasebyheal.com/test.jpg');
+  });
+
   it('dry run identifies URLs and does NOT mutate target document', () => {
     const doc = {
       _id: 'sample_topic_1',
@@ -83,6 +104,23 @@ describe('R2 Database Migration Service', () => {
     assert.equal(docClone.content.notes[1], doc.content.notes[1]);
   });
 
+  it('live execution repairs malformed double-https URLs in documents', () => {
+    const doc = {
+      _id: 'payment_receipt_doc_1',
+      receiptUrl: 'https://https//blob.medeasebyheal.com/receipts/cvrwlskou7dzkthekctz.jpg',
+      nested: {
+        evidence: 'https://https://blob.medeasebyheal.com/receipts/test_evidence.png',
+      },
+    };
+
+    const result = replaceUrlsInDocument(doc, mockMapping, false);
+
+    assert.equal(result.modified, true);
+    assert.equal(result.count, 2);
+    assert.equal(doc.receiptUrl, 'https://blob.medeasebyheal.com/receipts/cvrwlskou7dzkthekctz.jpg');
+    assert.equal(doc.nested.evidence, 'https://blob.medeasebyheal.com/receipts/test_evidence.png');
+  });
+
   it('live execution mutates target document with new R2 URLs', () => {
     const doc = {
       _id: 'sample_topic_2',
@@ -101,4 +139,3 @@ describe('R2 Database Migration Service', () => {
     assert.equal(doc.content.diagram, 'https://blob.medeasebyheal.com/avatars/avatar_doctor_99.jpg');
   });
 });
-

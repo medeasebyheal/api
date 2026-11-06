@@ -7,7 +7,32 @@
 
 import { isR2Configured } from '../config/r2.js';
 
-export const PRIMARY_PDF_HOST = (process.env.R2_PUBLIC_HOST || 'https://blob.medeasebyheal.com').replace(/\/+$/, '');
+export const cleanR2Url = (url) => {
+  if (!url || typeof url !== 'string') return url;
+  let cleaned = url.trim();
+
+  while (/^(?:https?:\/\/(?:https?:\/?\/?|https?\/+)|(?:https?\/+)|https?:\/\/(?:https?:\/\/?)+)/i.test(cleaned)) {
+    cleaned = cleaned.replace(/^https?:\/\/(?:https?:\/?\/?)+/i, 'https://');
+    cleaned = cleaned.replace(/^https?:\/\/(?:https?\/+)+/i, 'https://');
+    cleaned = cleaned.replace(/^(?:https?\/+)+/i, 'https://');
+    cleaned = cleaned.replace(/^(?:https?:\/?\/)+/i, 'https://');
+  }
+
+  if (!/^https?:\/\//i.test(cleaned) && (cleaned.includes('blob.medeasebyheal.com') || cleaned.includes('.r2.dev'))) {
+    cleaned = `https://${cleaned.replace(/^https?:\/?\/?/i, '').replace(/^https?\/+/i, '').replace(/^\/+/, '')}`;
+  }
+
+  return cleaned;
+};
+
+const rawPrimary = (process.env.R2_PUBLIC_HOST || 'blob.medeasebyheal.com')
+  .replace(/^https?:\/\//i, '')
+  .replace(/^https?:\/+/i, '')
+  .replace(/^https?\/+/i, '')
+  .replace(/^\/+/, '')
+  .replace(/\/+$/, '');
+
+export const PRIMARY_PDF_HOST = `https://${rawPrimary}`;
 export const FALLBACK_PDF_HOST = (process.env.R2_FALLBACK_HOST || 'https://pub-09a88d027c704c5f9be381b0326d6379.r2.dev').replace(/\/+$/, '');
 
 export const getDevHost = () => {
@@ -33,7 +58,7 @@ export const isR2Pdf = (input) => {
 
   if (typeof input !== 'string') return false;
 
-  const trimmed = input.trim();
+  const trimmed = cleanR2Url(input.trim());
   if (!trimmed) return false;
 
   // Direct R2 object key
@@ -75,8 +100,8 @@ export const extractR2PdfKey = (input) => {
 
   if (!raw) return null;
 
-  // Strip query string and hash
-  const clean = raw.split('?')[0].split('#')[0];
+  // Strip query string and hash, clean repeated https
+  const clean = cleanR2Url(raw).split('?')[0].split('#')[0];
 
   // Look for the "pdfs/..." segment in the path
   const match = clean.match(/(?:^|\/)(pdfs\/[^\s?#]+)$/i);
@@ -103,14 +128,14 @@ export const getPrimaryPdfUrl = (input) => {
 
   const key = extractR2PdfKey(input);
   if (key) {
-    return `${PRIMARY_PDF_HOST}/${key}`;
+    return cleanR2Url(`${PRIMARY_PDF_HOST}/${key}`);
   }
 
   if (typeof input === 'object') {
-    return input.url || input.fileUrl || '';
+    return cleanR2Url(input.url || input.fileUrl || '');
   }
 
-  return input;
+  return cleanR2Url(input);
 };
 
 /**
@@ -125,7 +150,7 @@ export const getFallbackPdfUrl = (input) => {
 
   const key = extractR2PdfKey(input);
   if (key) {
-    return `${FALLBACK_PDF_HOST}/${key}`;
+    return cleanR2Url(`${FALLBACK_PDF_HOST}/${key}`);
   }
 
   return null;
@@ -143,8 +168,8 @@ export const getPdfUrlPair = (input) => {
 
   if (isR2 && key) {
     return {
-      primaryUrl: `${PRIMARY_PDF_HOST}/${key}`,
-      fallbackUrl: `${FALLBACK_PDF_HOST}/${key}`,
+      primaryUrl: cleanR2Url(`${PRIMARY_PDF_HOST}/${key}`),
+      fallbackUrl: cleanR2Url(`${FALLBACK_PDF_HOST}/${key}`),
       isR2: true,
       key,
     };
@@ -152,7 +177,7 @@ export const getPdfUrlPair = (input) => {
 
   const rawUrl = typeof input === 'string' ? input : (input?.url || input?.fileUrl || '');
   return {
-    primaryUrl: rawUrl,
+    primaryUrl: cleanR2Url(rawUrl),
     fallbackUrl: null,
     isR2: false,
     key: null,
@@ -178,11 +203,13 @@ export const resolvePdfResource = (resource) => {
   if (isR2Pdf(res)) {
     const key = extractR2PdfKey(res);
     if (key) {
-      res.url = `${PRIMARY_PDF_HOST}/${key}`;
-      res.fallbackUrl = `${FALLBACK_PDF_HOST}/${key}`;
+      res.url = cleanR2Url(`${PRIMARY_PDF_HOST}/${key}`);
+      res.fallbackUrl = cleanR2Url(`${FALLBACK_PDF_HOST}/${key}`);
       res.r2Key = key;
       res.storageProvider = 'r2';
     }
+  } else if (res.url) {
+    res.url = cleanR2Url(res.url);
   }
 
   if (Array.isArray(res.pages)) {
@@ -192,8 +219,8 @@ export const resolvePdfResource = (resource) => {
       const pageKey = p.r2Key;
       return {
         ...p,
-        url: pageKey ? `${primaryHost}/${pageKey}` : p.url,
-        fallbackUrl: pageKey && !isLocal ? `${FALLBACK_PDF_HOST}/${pageKey}` : p.fallbackUrl,
+        url: cleanR2Url(pageKey ? `${primaryHost}/${pageKey}` : p.url),
+        fallbackUrl: cleanR2Url(pageKey && !isLocal ? `${FALLBACK_PDF_HOST}/${pageKey}` : p.fallbackUrl),
       };
     });
   }

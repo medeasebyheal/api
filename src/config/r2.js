@@ -63,8 +63,33 @@ export const getR2BucketName = () => {
   return process.env.R2_BUCKET_NAME || 'medease';
 };
 
+export const cleanR2Url = (url) => {
+  if (!url || typeof url !== 'string') return url;
+  let cleaned = url.trim();
+
+  while (/^(?:https?:\/\/(?:https?:\/?\/?|https?\/+)|(?:https?\/+)|https?:\/\/(?:https?:\/\/?)+)/i.test(cleaned)) {
+    cleaned = cleaned.replace(/^https?:\/\/(?:https?:\/?\/?)+/i, 'https://');
+    cleaned = cleaned.replace(/^https?:\/\/(?:https?\/+)+/i, 'https://');
+    cleaned = cleaned.replace(/^(?:https?\/+)+/i, 'https://');
+    cleaned = cleaned.replace(/^(?:https?:\/?\/)+/i, 'https://');
+  }
+
+  if (!/^https?:\/\//i.test(cleaned) && cleaned.includes('blob.medeasebyheal.com')) {
+    cleaned = `https://${cleaned.replace(/^https?:\/?\/?/i, '').replace(/^https?\/+/i, '').replace(/^\/+/, '')}`;
+  }
+
+  return cleaned;
+};
+
 export const getR2PublicHost = () => {
-  return (process.env.R2_PUBLIC_HOST || 'https://blob.medeasebyheal.com').replace(/\/+$/, '');
+  const raw = process.env.R2_PUBLIC_HOST || 'blob.medeasebyheal.com';
+  const clean = raw
+    .replace(/^https?:\/\//i, '')
+    .replace(/^https?:\/+/i, '')
+    .replace(/^https?\/+/i, '')
+    .replace(/^\/+/, '')
+    .replace(/\/+$/, '');
+  return `https://${clean}`;
 };
 
 const MIME_EXTENSION_MAP = {
@@ -146,7 +171,7 @@ export const uploadBufferToR2 = async ({
   await s3.send(command);
 
   const publicHost = getR2PublicHost();
-  const url = `${publicHost}/${key}`;
+  const url = cleanR2Url(`${publicHost}/${key}`);
 
   return {
     key,
@@ -236,8 +261,8 @@ export const checkR2ObjectExists = async ({ key }) => {
 export const deleteR2Object = async ({ key, url }) => {
   let targetKey = key;
   if (!targetKey && typeof url === 'string') {
-    // Extract key from URL: e.g. https://blob.medeasebyheal.com/avatars/abc.jpg -> avatars/abc.jpg
-    targetKey = url.replace(/^https?:\/\/[^/]+\//, '').replace(/^\/+/, '');
+    const cleanUrl = cleanR2Url(url);
+    targetKey = cleanUrl.replace(/^https?:\/\/[^/]+\//, '').replace(/^\/+/, '');
   }
 
   if (!targetKey) return false;

@@ -18,6 +18,7 @@
     "activate-free-trial": "node scripts/activate-free-trial.js",
     "seed:founders": "node scripts/seedFoundersPost.js",
     "seed:reviewer": "node scripts/seedReviewerAccount.js",
+    "fix:double-https": "node scripts/fix_double_https_in_db.js",
     "test:reviewer": "node --test tests/reviewerAccount.test.js tests/reviewerIntegration.test.js",
     "test:mobile-only": "node --test tests/mobileOnlyResources.test.js",
     "test:ai-parser": "node --test tests/mcqAiParser.test.js",

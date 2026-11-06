@@ -5,6 +5,49 @@ import mongoose from 'mongoose';
 
 let cachedMapping = null;
 
+export function cleanR2Url(url) {
+  if (!url || typeof url !== 'string') return url;
+  let cleaned = url.trim();
+
+  // Strip repeated or malformed protocol prefixes:
+  // e.g. https://https//, https://https://, https//, http//, https://http://, http://https//
+  while (/^(?:https?:\/\/(?:https?:\/?\/?|https?\/+)|(?:https?\/+)|https?:\/\/(?:https?:\/\/?)+)/i.test(cleaned)) {
+    cleaned = cleaned.replace(/^https?:\/\/(?:https?:\/?\/?)+/i, 'https://');
+    cleaned = cleaned.replace(/^https?:\/\/(?:https?\/+)+/i, 'https://');
+    cleaned = cleaned.replace(/^(?:https?\/+)+/i, 'https://');
+    cleaned = cleaned.replace(/^(?:https?:\/?\/)+/i, 'https://');
+  }
+
+  // If URL has no scheme but points to our R2 custom domain or r2.dev
+  if (!/^https?:\/\//i.test(cleaned) && (cleaned.includes('blob.medeasebyheal.com') || cleaned.includes('.r2.dev'))) {
+    cleaned = `https://${cleaned.replace(/^https?:\/?\/?/i, '').replace(/^https?\/+/i, '').replace(/^\/+/, '')}`;
+  }
+
+  return cleaned;
+}
+
+export function isMalformedR2Url(str) {
+  if (!str || typeof str !== 'string') return false;
+  return (
+    str.includes('https://https') ||
+    str.includes('http://http') ||
+    str.includes('https//') ||
+    str.includes('http//') ||
+    str.includes('https://http') ||
+    str.includes('http://https')
+  );
+}
+
+export function getR2PublicHostname() {
+  const raw = process.env.R2_PUBLIC_HOST || 'blob.medeasebyheal.com';
+  return raw
+    .replace(/^https?:\/\//i, '')
+    .replace(/^https?:\/+/i, '')
+    .replace(/^https?\/+/i, '')
+    .replace(/^\/+/, '')
+    .replace(/\/+$/, '');
+}
+
 export function getR2Mapping() {
   if (cachedMapping) return cachedMapping;
   try {
@@ -24,7 +67,17 @@ export function getR2Mapping() {
 }
 
 export function resolveR2Url(url, mapping) {
-  if (!url || typeof url !== 'string' || !url.includes('cloudinary.com')) {
+  if (!url || typeof url !== 'string') {
+    return { url, matched: false };
+  }
+
+  // If already a malformed URL (e.g. https://https//blob.medeasebyheal.com/...), repair it immediately!
+  if (isMalformedR2Url(url)) {
+    const repaired = cleanR2Url(url);
+    return { url: repaired, matched: repaired !== url, strategy: 'repaired_malformed_url' };
+  }
+
+  if (!url.includes('cloudinary.com')) {
     return { url, matched: false };
   }
 
@@ -32,13 +85,13 @@ export function resolveR2Url(url, mapping) {
 
   // 1. Direct URL match
   if (map.urls && map.urls[url]) {
-    return { url: map.urls[url], matched: true, strategy: 'direct_url' };
+    return { url: cleanR2Url(map.urls[url]), matched: true, strategy: 'direct_url' };
   }
 
   // 2. PublicId match
   const match = url.match(/(?:image|raw)\/upload\/(?:v\d+\/)?(medease\/[^.?#]+)/);
   if (match && map.publicIds && map.publicIds[match[1]]) {
-    return { url: map.publicIds[match[1]], matched: true, strategy: 'public_id' };
+    return { url: cleanR2Url(map.publicIds[match[1]]), matched: true, strategy: 'public_id' };
   }
 
   // 3. Filename match
@@ -46,7 +99,7 @@ export function resolveR2Url(url, mapping) {
   const lastPart = parts[parts.length - 1] || '';
   const baseName = lastPart.split('.')[0].toLowerCase();
   if (baseName && map.filenames && map.filenames[baseName]) {
-    return { url: map.filenames[baseName], matched: true, strategy: 'filename' };
+    return { url: cleanR2Url(map.filenames[baseName]), matched: true, strategy: 'filename' };
   }
 
   // 4. Algorithmic fallback: canonical MedEase folder pattern
@@ -55,9 +108,9 @@ export function resolveR2Url(url, mapping) {
   if (folderMatch) {
     const folder = folderMatch[1];
     const file = folderMatch[2];
-    const publicHost = process.env.R2_PUBLIC_HOST || 'blob.medeasebyheal.com';
+    const hostname = getR2PublicHostname();
     return {
-      url: `https://${publicHost}/${folder}/${file}`,
+      url: cleanR2Url(`https://${hostname}/${folder}/${file}`),
       matched: true,
       strategy: 'pattern_fallback',
     };
@@ -78,7 +131,7 @@ export function replaceUrlsInDocument(doc, mapping, dryRun = true) {
     for (const key of Object.keys(current)) {
       const val = current[key];
 
-      if (typeof val === 'string' && val.includes('cloudinary.com')) {
+      if (typeof val === 'string' && (val.includes('cloudinary.com') || isMalformedR2Url(val))) {
         const { url: newUrl, matched, strategy } = resolveR2Url(val, mapping);
         if (matched && newUrl !== val) {
           if (!dryRun) {
@@ -87,12 +140,12 @@ export function replaceUrlsInDocument(doc, mapping, dryRun = true) {
           modified = true;
           count++;
           replacements.push({ original: val, replacement: newUrl, strategy });
-        } else if (!matched) {
+        } else if (!matched && val.includes('cloudinary.com')) {
           unmatched.push(val);
         }
       } else if (Array.isArray(val)) {
         for (let i = 0; i < val.length; i++) {
-          if (typeof val[i] === 'string' && val[i].includes('cloudinary.com')) {
+          if (typeof val[i] === 'string' && (val[i].includes('cloudinary.com') || isMalformedR2Url(val[i]))) {
             const { url: newUrl, matched, strategy } = resolveR2Url(val[i], mapping);
             if (matched && newUrl !== val[i]) {
               if (!dryRun) {
@@ -101,7 +154,7 @@ export function replaceUrlsInDocument(doc, mapping, dryRun = true) {
               modified = true;
               count++;
               replacements.push({ original: val[i], replacement: newUrl, strategy });
-            } else if (!matched) {
+            } else if (!matched && val[i].includes('cloudinary.com')) {
               unmatched.push(val[i]);
             }
           } else if (val[i] && typeof val[i] === 'object') {
@@ -129,6 +182,7 @@ export async function getMigrationStatus() {
 
   let totalCloudinaryDocs = 0;
   let totalCloudinaryUrls = 0;
+  let totalMalformedUrls = 0;
   let totalR2Urls = 0;
   const affectedCollections = [];
 
@@ -137,37 +191,53 @@ export async function getMigrationStatus() {
     const docs = await col.find({}).toArray();
     let colCldDocs = 0;
     let colCldUrls = 0;
+    let colMalformedUrls = 0;
 
     for (const d of docs) {
       const serialized = JSON.stringify(d);
+      let docAffected = false;
+
       if (serialized.includes('cloudinary.com')) {
         colCldDocs++;
+        docAffected = true;
         const matches = serialized.match(/https?:\/\/[^\s"\\]*cloudinary\.com[^\s"\\]*/g) || [];
         colCldUrls += matches.length;
       }
+
+      if (isMalformedR2Url(serialized)) {
+        if (!docAffected) colCldDocs++;
+        const malformedMatches = serialized.match(/[^\s"\\]*(?:https:\/\/https|https\/\/|http:\/\/http|http\/\/)[^\s"\\]*/g) || [];
+        colMalformedUrls += malformedMatches.length;
+      }
+
       const r2Matches = serialized.match(/blob\.medeasebyheal\.com/g) || [];
       totalR2Urls += r2Matches.length;
     }
 
-    if (colCldDocs > 0) {
+    if (colCldDocs > 0 || colMalformedUrls > 0) {
       affectedCollections.push({
         collection: name,
         documentsCount: colCldDocs,
-        urlsCount: colCldUrls,
+        cloudinaryUrlsCount: colCldUrls,
+        malformedUrlsCount: colMalformedUrls,
       });
       totalCloudinaryDocs += colCldDocs;
       totalCloudinaryUrls += colCldUrls;
+      totalMalformedUrls += colMalformedUrls;
     }
   }
 
   return {
     hasCloudinaryUrls: totalCloudinaryUrls > 0,
+    hasMalformedUrls: totalMalformedUrls > 0,
+    needsMigrationOrRepair: totalCloudinaryUrls > 0 || totalMalformedUrls > 0,
     totalCloudinaryDocs,
     totalCloudinaryUrls,
+    totalMalformedUrls,
     totalR2Urls,
     affectedCollections,
     scannedCollectionsCount: collections.length,
-    customDomain: process.env.R2_PUBLIC_HOST || 'blob.medeasebyheal.com',
+    customDomain: getR2PublicHostname(),
   };
 }
 
@@ -181,10 +251,11 @@ export async function dryRunMigration() {
     .map((c) => c.name)
     .filter((n) => !n.startsWith('system.') && !n.startsWith('_'));
 
-  let totalCloudinaryDocs = 0;
+  let totalAffectedDocs = 0;
   let totalUrlsFound = 0;
   let totalUrlsMatched = 0;
   let totalUrlsUnmatched = 0;
+  let totalMalformedUrls = 0;
   const breakdown = [];
   const sampleMappings = [];
   const unmatchedList = [];
@@ -196,13 +267,13 @@ export async function dryRunMigration() {
     let colDocCount = 0;
     let colUrlCount = 0;
     let colMatchedCount = 0;
+    let colMalformedCount = 0;
 
     for (const d of docs) {
       const serialized = JSON.stringify(d);
-      if (!serialized.includes('cloudinary.com')) continue;
+      if (!serialized.includes('cloudinary.com') && !isMalformedR2Url(serialized)) continue;
 
       colDocCount++;
-      // Deep clone to safely simulate in dry run
       const clone = JSON.parse(serialized);
       const res = replaceUrlsInDocument(clone, mapping, true);
 
@@ -210,7 +281,11 @@ export async function dryRunMigration() {
       colMatchedCount += res.replacements.length;
 
       for (const r of res.replacements) {
-        if (sampleMappings.length < 15) {
+        if (r.strategy === 'repaired_malformed_url') {
+          colMalformedCount++;
+          totalMalformedUrls++;
+        }
+        if (sampleMappings.length < 20) {
           sampleMappings.push({
             collection: name,
             documentId: String(d._id),
@@ -235,9 +310,10 @@ export async function dryRunMigration() {
         documentsAffected: colDocCount,
         urlsFound: colUrlCount,
         urlsMatched: colMatchedCount,
+        malformedUrlsRepaired: colMalformedCount,
         urlsUnmatched: colUrlCount - colMatchedCount,
       });
-      totalCloudinaryDocs += colDocCount;
+      totalAffectedDocs += colDocCount;
       totalUrlsFound += colUrlCount;
       totalUrlsMatched += colMatchedCount;
     }
@@ -247,15 +323,16 @@ export async function dryRunMigration() {
     dryRun: true,
     scannedCollectionsCount: collections.length,
     collectionsWithCloudinaryCount: breakdown.length,
-    totalCloudinaryDocuments: totalCloudinaryDocs,
+    totalCloudinaryDocuments: totalAffectedDocs,
     totalUrlsFound,
     totalUrlsMatched,
     totalUrlsUnmatched,
+    totalMalformedUrls,
     isSafeToMigrate: totalUrlsUnmatched === 0,
     breakdown,
     sampleMappings,
     unmatchedList,
-    customDomain: process.env.R2_PUBLIC_HOST || 'blob.medeasebyheal.com',
+    customDomain: getR2PublicHostname(),
   };
 }
 
@@ -272,16 +349,20 @@ export async function performMigration(user = null) {
   const backupData = {};
   let totalDocsUpdated = 0;
   let totalUrlsReplaced = 0;
+  let totalMalformedRepaired = 0;
   const breakdown = [];
 
   // Step 1: Pre-migration snapshot collection
   for (const name of collections) {
     const col = db.collection(name);
     const docs = await col.find({}).toArray();
-    const cldDocs = docs.filter((d) => JSON.stringify(d).includes('cloudinary.com'));
+    const targetDocs = docs.filter((d) => {
+      const s = JSON.stringify(d);
+      return s.includes('cloudinary.com') || isMalformedR2Url(s);
+    });
 
-    if (cldDocs.length > 0) {
-      backupData[name] = cldDocs;
+    if (targetDocs.length > 0) {
+      backupData[name] = targetDocs;
     }
   }
 
@@ -290,10 +371,12 @@ export async function performMigration(user = null) {
     return {
       success: true,
       alreadyClean: true,
-      message: 'No Cloudinary URLs were found in the database. All assets are already running on Cloudflare R2.',
+      message: 'No Cloudinary or malformed double-https URLs were found in the database. All assets are already running cleanly on Cloudflare R2.',
       totalDocumentsUpdated: 0,
       totalUrlsReplaced: 0,
+      totalMalformedRepaired: 0,
       remainingCloudinaryUrls: 0,
+      remainingMalformedUrls: 0,
       breakdown: [],
     };
   }
@@ -332,6 +415,7 @@ export async function performMigration(user = null) {
     const docsToUpdate = backupData[name];
     let colUpdated = 0;
     let colUrls = 0;
+    let colMalformed = 0;
 
     for (const doc of docsToUpdate) {
       const res = replaceUrlsInDocument(doc, mapping, false);
@@ -339,6 +423,7 @@ export async function performMigration(user = null) {
         await col.replaceOne({ _id: doc._id }, doc);
         colUpdated++;
         colUrls += res.count;
+        colMalformed += res.replacements.filter((r) => r.strategy === 'repaired_malformed_url').length;
       }
     }
 
@@ -346,14 +431,17 @@ export async function performMigration(user = null) {
       collection: name,
       documentsUpdated: colUpdated,
       urlsReplaced: colUrls,
+      malformedRepaired: colMalformed,
     });
 
     totalDocsUpdated += colUpdated;
     totalUrlsReplaced += colUrls;
+    totalMalformedRepaired += colMalformed;
   }
 
   // Step 4: Verification re-scan
   let remainingCloudinaryUrls = 0;
+  let remainingMalformedUrls = 0;
   for (const name of collectionsToUpdate) {
     const col = db.collection(name);
     const docs = await col.find({}).toArray();
@@ -363,19 +451,24 @@ export async function performMigration(user = null) {
         const matches = s.match(/https?:\/\/[^\s"\\]*cloudinary\.com[^\s"\\]*/g) || [];
         remainingCloudinaryUrls += matches.length;
       }
+      if (isMalformedR2Url(s)) {
+        const matches = s.match(/[^\s"\\]*(?:https:\/\/https|https\/\/|http:\/\/http|http\/\/)[^\s"\\]*/g) || [];
+        remainingMalformedUrls += matches.length;
+      }
     }
   }
 
   return {
     success: true,
     alreadyClean: false,
-    message: `Successfully migrated ${totalDocsUpdated} documents and replaced ${totalUrlsReplaced} URLs with Cloudflare R2 URLs.`,
+    message: `Successfully processed ${totalDocsUpdated} documents: replaced ${totalUrlsReplaced} URLs (including ${totalMalformedRepaired} repaired malformed double-https URLs) with clean Cloudflare R2 URLs.`,
     totalDocumentsUpdated: totalDocsUpdated,
     totalUrlsReplaced,
+    totalMalformedRepaired,
     remainingCloudinaryUrls,
+    remainingMalformedUrls,
     breakdown,
     backupFile: backupFilePath ? path.basename(backupFilePath) : null,
     dbBackupId,
   };
 }
-
