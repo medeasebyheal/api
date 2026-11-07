@@ -413,7 +413,41 @@ export const listAllModules = async (req, res, next) => {
 // Subjects
 export const listSubjects = async (req, res, next) => {
   try {
-    const subjects = await Subject.find({ module: req.params.moduleId }).sort({ createdAt: 1 }).lean();
+    const { page, limit, skip, search, isExplicit } = parsePaginationParams(req.query, 10, 100);
+    const filter = { module: req.params.moduleId };
+    if (search) {
+      filter.name = new RegExp(escapeRegex(search), 'i');
+    }
+
+    if (!isExplicit) {
+      const subjects = await Subject.find(filter).sort({ createdAt: 1 }).lean();
+      const subjectIds = subjects.map((s) => s._id);
+      if (subjectIds.length > 0) {
+        const [ospeCounts, mcqCounts] = await Promise.all([
+          Ospe.aggregate([
+            { $match: { subject: { $in: subjectIds }, topic: { $in: [null, undefined] }, deleted: { $ne: true } } },
+            { $group: { _id: '$subject', count: { $sum: 1 } } },
+          ]),
+          Mcq.aggregate([
+            { $match: { subject: { $in: subjectIds }, topic: { $in: [null, undefined] }, deleted: { $ne: true } } },
+            { $group: { _id: '$subject', count: { $sum: 1 } } },
+          ]),
+        ]);
+        const ospeMap = Object.fromEntries(ospeCounts.map((c) => [c._id.toString(), c.count]));
+        const mcqMap = Object.fromEntries(mcqCounts.map((c) => [c._id.toString(), c.count]));
+        subjects.forEach((s) => {
+          s.ospeCount = ospeMap[s._id.toString()] ?? 0;
+          s.mcqCount = mcqMap[s._id.toString()] ?? 0;
+        });
+      }
+      return res.json(subjects);
+    }
+
+    const [totalRecords, subjects] = await Promise.all([
+      Subject.countDocuments(filter),
+      Subject.find(filter).sort({ createdAt: 1 }).skip(skip).limit(limit).lean(),
+    ]);
+
     const subjectIds = subjects.map((s) => s._id);
     if (subjectIds.length > 0) {
       const [ospeCounts, mcqCounts] = await Promise.all([
@@ -433,7 +467,8 @@ export const listSubjects = async (req, res, next) => {
         s.mcqCount = mcqMap[s._id.toString()] ?? 0;
       });
     }
-    res.json(subjects);
+
+    res.json(buildPaginationResponse(subjects, totalRecords, page, limit));
   } catch (err) {
     next(err);
   }
@@ -567,7 +602,41 @@ export const listAllSubjects = async (req, res, next) => {
 // Topics
 export const listTopics = async (req, res, next) => {
   try {
-    const topics = await Topic.find({ subject: req.params.subjectId }).sort({ createdAt: 1 }).lean();
+    const { page, limit, skip, search, isExplicit } = parsePaginationParams(req.query, 10, 100);
+    const filter = { subject: req.params.subjectId };
+    if (search) {
+      filter.name = new RegExp(escapeRegex(search), 'i');
+    }
+
+    if (!isExplicit) {
+      const topics = await Topic.find(filter).sort({ createdAt: 1 }).lean();
+      const topicIds = topics.map((t) => t._id);
+      if (topicIds.length > 0) {
+        const [mcqCounts, ospeCounts] = await Promise.all([
+          Mcq.aggregate([
+            { $match: { topic: { $in: topicIds }, deleted: { $ne: true } } },
+            { $group: { _id: '$topic', count: { $sum: 1 } } },
+          ]),
+          Ospe.aggregate([
+            { $match: { topic: { $in: topicIds }, deleted: { $ne: true } } },
+            { $group: { _id: '$topic', count: { $sum: 1 } } },
+          ]),
+        ]);
+        const mcqMap = Object.fromEntries(mcqCounts.map((c) => [c._id.toString(), c.count]));
+        const ospeMap = Object.fromEntries(ospeCounts.map((c) => [c._id.toString(), c.count]));
+        topics.forEach((t) => {
+          t.mcqCount = mcqMap[t._id.toString()] ?? 0;
+          t.ospeCount = ospeMap[t._id.toString()] ?? 0;
+        });
+      }
+      return res.json(topics);
+    }
+
+    const [totalRecords, topics] = await Promise.all([
+      Topic.countDocuments(filter),
+      Topic.find(filter).sort({ createdAt: 1 }).skip(skip).limit(limit).lean(),
+    ]);
+
     const topicIds = topics.map((t) => t._id);
     if (topicIds.length > 0) {
       const [mcqCounts, ospeCounts] = await Promise.all([
@@ -587,7 +656,8 @@ export const listTopics = async (req, res, next) => {
         t.ospeCount = ospeMap[t._id.toString()] ?? 0;
       });
     }
-    res.json(topics);
+
+    res.json(buildPaginationResponse(topics, totalRecords, page, limit));
   } catch (err) {
     next(err);
   }
