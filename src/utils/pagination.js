@@ -52,7 +52,27 @@ export function parsePaginationParams(query = {}, defaultLimit = 20, maxLimit = 
  * @param {number} options.limit - Page size
  * @param {object} [options.extra] - Additional fields for backward compatibility
  */
-export function buildPaginationResponse({ data = [], total = 0, page = 1, limit = 20, extra = {} }) {
+export function buildPaginationResponse(optionsOrData = {}, totalArg, pageArg, limitArg, extraArg = {}) {
+  let data = [];
+  let total = 0;
+  let page = 1;
+  let limit = 20;
+  let extra = {};
+
+  if (Array.isArray(optionsOrData)) {
+    data = optionsOrData;
+    total = totalArg ?? 0;
+    page = pageArg ?? 1;
+    limit = limitArg ?? 20;
+    extra = extraArg ?? {};
+  } else if (optionsOrData && typeof optionsOrData === 'object') {
+    data = optionsOrData.data || [];
+    total = optionsOrData.total ?? 0;
+    page = optionsOrData.page ?? 1;
+    limit = optionsOrData.limit ?? 20;
+    extra = optionsOrData.extra ?? {};
+  }
+
   const totalRecords = Number(total) || 0;
   const pageSize = Number(limit) || 1;
   const currentPage = Number(page) || 1;

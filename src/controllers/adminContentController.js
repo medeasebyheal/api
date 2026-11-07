@@ -366,12 +366,24 @@ export const listAllModules = async (req, res, next) => {
       filter.year = req.query.yearId;
     }
 
-    if (search) {
-      const safeSearch = escapeRegex(search);
-      filter.name = new RegExp(safeSearch, 'i');
+    if (req.query.programId) {
+      const yearsInProg = await Year.find({ program: req.query.programId }).select('_id').lean();
+      const yearIds = yearsInProg.map((y) => y._id);
+      filter.$or = [{ program: req.query.programId }, { year: { $in: yearIds } }];
     }
 
-    let sort = { createdAt: 1 };
+    if (search) {
+      const safeSearch = escapeRegex(search);
+      const searchCond = { name: new RegExp(safeSearch, 'i') };
+      if (filter.$or) {
+        filter.$and = [{ $or: filter.$or }, searchCond];
+        delete filter.$or;
+      } else {
+        filter.name = searchCond.name;
+      }
+    }
+
+    let sort = { createdAt: -1 };
     if (sortBy && ['name', 'createdAt'].includes(sortBy)) {
       sort = { [sortBy]: sortOrder };
     }
@@ -379,7 +391,8 @@ export const listAllModules = async (req, res, next) => {
     if (!isExplicit && req.query.all !== 'false') {
       const modules = await Module.find(filter)
         .sort(sort)
-        .populate('year', 'name')
+        .populate('program', 'name')
+        .populate({ path: 'year', select: 'name program', populate: { path: 'program', select: 'name _id' } })
         .populate('subjectIds', 'name')
         .lean();
       return res.json(modules);
@@ -388,7 +401,8 @@ export const listAllModules = async (req, res, next) => {
     const [modules, total] = await Promise.all([
       Module.find(filter)
         .sort(sort)
-        .populate('year', 'name')
+        .populate('program', 'name')
+        .populate({ path: 'year', select: 'name program', populate: { path: 'program', select: 'name _id' } })
         .populate('subjectIds', 'name')
         .skip(skip)
         .limit(limit)
@@ -468,7 +482,15 @@ export const listSubjects = async (req, res, next) => {
       });
     }
 
-    res.json(buildPaginationResponse(subjects, totalRecords, page, limit));
+    res.json(
+      buildPaginationResponse({
+        data: subjects,
+        total: totalRecords,
+        page,
+        limit,
+        extra: { subjects },
+      })
+    );
   } catch (err) {
     next(err);
   }
@@ -559,10 +581,12 @@ export const listAllSubjects = async (req, res, next) => {
 
     if (search) {
       const safeSearch = escapeRegex(search);
-      filter.name = new RegExp(safeSearch, 'i');
+      const matchingModules = await Module.find({ name: new RegExp(safeSearch, 'i'), deleted: { $ne: true } }).select('_id').lean();
+      const moduleIds = matchingModules.map((m) => m._id);
+      filter.$or = [{ name: new RegExp(safeSearch, 'i') }, { module: { $in: moduleIds } }];
     }
 
-    let sort = { createdAt: 1 };
+    let sort = { createdAt: -1 };
     if (sortBy && ['name', 'createdAt'].includes(sortBy)) {
       sort = { [sortBy]: sortOrder };
     }
@@ -657,7 +681,15 @@ export const listTopics = async (req, res, next) => {
       });
     }
 
-    res.json(buildPaginationResponse(topics, totalRecords, page, limit));
+    res.json(
+      buildPaginationResponse({
+        data: topics,
+        total: totalRecords,
+        page,
+        limit,
+        extra: { topics },
+      })
+    );
   } catch (err) {
     next(err);
   }
@@ -732,7 +764,9 @@ export const listAllTopics = async (req, res, next) => {
 
     if (search) {
       const safeSearch = escapeRegex(search);
-      filter.name = new RegExp(safeSearch, 'i');
+      const matchingSubjects = await Subject.find({ name: new RegExp(safeSearch, 'i'), deleted: { $ne: true } }).select('_id').lean();
+      const subjectIds = matchingSubjects.map((s) => s._id);
+      filter.$or = [{ name: new RegExp(safeSearch, 'i') }, { subject: { $in: subjectIds } }];
     }
 
     let sort = { createdAt: -1 };

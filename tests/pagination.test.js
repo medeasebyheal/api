@@ -123,5 +123,13 @@ test('Pagination Utilities Suite', async (t) => {
     });
     assert.deepEqual(resExtra.payments, [1, 2]);
     assert.equal(resExtra.legacyCount, 2);
+
+    // Positional arguments support
+    const resPositional = buildPaginationResponse([1, 2, 3], 30, 2, 10, { custom: 'field' });
+    assert.equal(resPositional.success, true);
+    assert.equal(resPositional.data.length, 3);
+    assert.equal(resPositional.pagination.currentPage, 2);
+    assert.equal(resPositional.pagination.totalPages, 3);
+    assert.equal(resPositional.custom, 'field');
   });
 });
