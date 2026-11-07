@@ -388,7 +388,7 @@ export const listAllModules = async (req, res, next) => {
       sort = { [sortBy]: sortOrder };
     }
 
-    if (!isExplicit && req.query.all !== 'false') {
+    if (req.query.all === 'true' || (!isExplicit && req.query.all !== 'false')) {
       const modules = await Module.find(filter)
         .sort(sort)
         .populate('program', 'name')
@@ -591,7 +591,7 @@ export const listAllSubjects = async (req, res, next) => {
       sort = { [sortBy]: sortOrder };
     }
 
-    if (!isExplicit && req.query.all !== 'false') {
+    if (req.query.all === 'true' || (!isExplicit && req.query.all !== 'false')) {
       const subjects = await Subject.find(filter)
         .sort(sort)
         .populate({
@@ -789,7 +789,7 @@ export const listAllTopics = async (req, res, next) => {
     else if (sortBy === 'subject') sort = { subject: 1 };
     else if (sortBy === 'recent') sort = { createdAt: -1 };
 
-    if (!isExplicit && req.query.all !== 'false') {
+    if (req.query.all === 'true' || (!isExplicit && req.query.all !== 'false')) {
       const topics = await Topic.find(filter)
         .sort(sort)
         .populate({
@@ -889,7 +889,7 @@ export const listMcqs = async (req, res, next) => {
       sort = { [sortBy]: sortOrder };
     }
 
-    if (!isExplicit && req.query.all !== 'false') {
+    if (req.query.all === 'true' || (!isExplicit && req.query.all !== 'false')) {
       const mcqs = await Mcq.find(filter).sort(sort).lean();
       return res.json(mcqs);
     }
