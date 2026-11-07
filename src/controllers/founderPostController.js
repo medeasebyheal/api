@@ -363,13 +363,22 @@ export const getAdminPosts = async (req, res) => {
       FounderPost.countDocuments(query),
     ]);
 
+    const totalPages = Math.max(1, Math.ceil(total / limit));
     res.json({
       posts,
+      data: posts,
+      success: true,
       pagination: {
         page,
         limit,
         total,
-        pages: Math.ceil(total / limit) || 1,
+        pages: totalPages,
+        currentPage: page,
+        pageSize: limit,
+        totalRecords: total,
+        totalPages,
+        hasNextPage: page < totalPages,
+        hasPreviousPage: page > 1,
       },
     });
   } catch (error) {

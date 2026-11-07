@@ -1,5 +1,6 @@
 import { Announcement } from '../models/Announcement.js';
 import { Marquee } from '../models/Marquee.js';
+import { parsePaginationParams, buildPaginationResponse, escapeRegex } from '../utils/pagination.js';
 
 // ==========================================
 // ADMIN: POPUP ANNOUNCEMENTS CRUD
@@ -7,11 +8,57 @@ import { Marquee } from '../models/Marquee.js';
 
 export const listAnnouncementsAdmin = async (req, res, next) => {
   try {
-    const announcements = await Announcement.find({ deleted: { $ne: true } })
-      .populate('createdBy', 'name email')
-      .sort({ createdAt: -1 })
-      .lean();
-    res.json(announcements);
+    const { page, limit, skip, search, sortBy, sortOrder, isExplicit } = parsePaginationParams(req.query, 20, 100);
+    const filter = { deleted: { $ne: true } };
+
+    if (search) {
+      const safeSearch = escapeRegex(search);
+      filter.$or = [
+        { title: new RegExp(safeSearch, 'i') },
+        { message: new RegExp(safeSearch, 'i') },
+      ];
+    }
+
+    if (req.query.type) {
+      filter.type = req.query.type;
+    }
+
+    if (req.query.isActive !== undefined) {
+      filter.isActive = req.query.isActive === 'true';
+    }
+
+    let sort = { createdAt: -1 };
+    if (sortBy && ['title', 'createdAt', 'startDate', 'endDate'].includes(sortBy)) {
+      sort = { [sortBy]: sortOrder };
+    }
+
+    if (!isExplicit && req.query.all === 'true') {
+      const announcements = await Announcement.find(filter)
+        .populate('createdBy', 'name email')
+        .sort(sort)
+        .lean();
+      return res.json(announcements);
+    }
+
+    const [announcements, total] = await Promise.all([
+      Announcement.find(filter)
+        .populate('createdBy', 'name email')
+        .sort(sort)
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      Announcement.countDocuments(filter),
+    ]);
+
+    res.json(
+      buildPaginationResponse({
+        data: announcements,
+        total,
+        page,
+        limit,
+        extra: { announcements },
+      })
+    );
   } catch (err) {
     next(err);
   }

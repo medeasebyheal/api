@@ -1,5 +1,6 @@
 import { User } from '../models/User.js';
 import { UserPackage } from '../models/UserPackage.js';
+import { parsePaginationParams, buildPaginationResponse, escapeRegex } from '../utils/pagination.js';
 
 /**
  * GET /api/admin/enrollment/stats
@@ -254,13 +255,21 @@ export const getEnrollmentStudents = async (req, res, next) => {
       };
     });
 
-    res.json({
-      students: formattedStudents,
-      total,
-      page: Number(page),
-      limit: Number(limit),
-      totalPages: Math.ceil(total / Number(limit)) || 1,
-    });
+    res.json(
+      buildPaginationResponse({
+        data: formattedStudents,
+        total,
+        page: Number(page),
+        limit: Number(limit),
+        extra: {
+          students: formattedStudents,
+          total,
+          page: Number(page),
+          limit: Number(limit),
+          totalPages: Math.ceil(total / Number(limit)) || 1,
+        },
+      })
+    );
   } catch (err) {
     next(err);
   }

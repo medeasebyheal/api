@@ -1,17 +1,21 @@
 import { User } from '../models/User.js';
 import { UserPackage } from '../models/UserPackage.js';
 import { Session } from '../models/Session.js';
+import { parsePaginationParams, buildPaginationResponse, escapeRegex } from '../utils/pagination.js';
 
 export const list = async (req, res, next) => {
   try {
-    const { page = 1, limit = 20, search, role, verified } = req.query;
+    const { page, limit, skip, search, sortBy, sortOrder } = parsePaginationParams(req.query, 20, 100);
+    const { role, verified } = req.query;
 
     const filter = { deleted: { $ne: true } };
 
     if (search) {
+      const safeSearch = escapeRegex(search);
       filter.$or = [
-        { name: new RegExp(search, 'i') },
-        { email: new RegExp(search, 'i') }
+        { name: new RegExp(safeSearch, 'i') },
+        { email: new RegExp(safeSearch, 'i') },
+        { contact: new RegExp(safeSearch, 'i') },
       ];
     }
 
@@ -20,8 +24,6 @@ export const list = async (req, res, next) => {
     if (verified !== undefined) {
       filter.isVerified = verified === 'true';
     }
-
-    const skip = (Number(page) - 1) * Number(limit);
 
     const { subscribed } = req.query;
     if (subscribed) {
@@ -64,12 +66,17 @@ export const list = async (req, res, next) => {
       }
     }
 
+    let sort = { createdAt: -1 };
+    if (sortBy && ['createdAt', 'name', 'email', 'role'].includes(sortBy)) {
+      sort = { [sortBy]: sortOrder };
+    }
+
     const [users, total] = await Promise.all([
       User.find(filter)
         .select('-password -updatedAt') // include createdAt so frontend can show Joined date
-        .sort({ createdAt: -1 })
+        .sort(sort)
         .skip(skip)
-        .limit(Number(limit)),
+        .limit(limit),
       User.countDocuments(filter)
     ]);
 
@@ -106,12 +113,20 @@ export const list = async (req, res, next) => {
       };
     });
 
-    res.json({
-      users: usersWithSubscription,
-      total,
-      page: Number(page),
-      limit: Number(limit)
-    });
+    res.json(
+      buildPaginationResponse({
+        data: usersWithSubscription,
+        total,
+        page,
+        limit,
+        extra: {
+          users: usersWithSubscription,
+          total,
+          page,
+          limit,
+        },
+      })
+    );
 
   } catch (err) {
     next(err);

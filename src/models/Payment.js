@@ -37,4 +37,8 @@ const paymentSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+paymentSchema.index({ status: 1, createdAt: -1 });
+paymentSchema.index({ user: 1, createdAt: -1 });
+paymentSchema.index({ createdAt: -1 });
+
 export const Payment = mongoose.model('Payment', paymentSchema);

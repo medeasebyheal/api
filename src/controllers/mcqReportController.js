@@ -1,5 +1,7 @@
 import { McqReport } from '../models/McqReport.js';
 import { Mcq } from '../models/Mcq.js';
+import { User } from '../models/User.js';
+import { parsePaginationParams, buildPaginationResponse, escapeRegex } from '../utils/pagination.js';
 
 const MAX_IMAGE_SIZE_BYTES = 1 * 1024 * 1024; // 1 MB
 
@@ -81,28 +83,80 @@ export const getStudentReports = async (req, res, next) => {
  */
 export const getAdminReports = async (req, res, next) => {
   try {
+    const { page, limit, skip, search, sortBy, sortOrder, isExplicit } = parsePaginationParams(req.query, 20, 100);
     const { status } = req.query;
     const filter = {};
+
     if (status && ['pending', 'resolved', 'rejected'].includes(status)) {
       filter.status = status;
     }
 
-    const reports = await McqReport.find(filter)
-      .sort({ createdAt: -1 })
-      .populate('student', 'name email phone role')
-      .populate({
-        path: 'mcq',
-        populate: { path: 'topic', select: 'name' },
-      })
-      .populate({
-        path: 'topic',
-        select: 'name subject',
-        populate: { path: 'subject', select: 'name' },
-      })
-      .populate('resolvedBy', 'name email')
-      .lean();
+    if (search) {
+      const safeSearch = escapeRegex(search);
+      const regex = new RegExp(safeSearch, 'i');
+      const matchingStudents = await User.find({
+        $or: [{ name: regex }, { email: regex }],
+      }).select('_id').lean();
+      const studentIds = matchingStudents.map((s) => s._id);
 
-    res.json(reports);
+      filter.$or = [
+        { reason: regex },
+        ...(studentIds.length > 0 ? [{ student: { $in: studentIds } }] : []),
+      ];
+    }
+
+    let sort = { createdAt: -1 };
+    if (sortBy && ['createdAt', 'status'].includes(sortBy)) {
+      sort = { [sortBy]: sortOrder };
+    }
+
+    if (!isExplicit && req.query.all === 'true') {
+      const reports = await McqReport.find(filter)
+        .sort(sort)
+        .populate('student', 'name email phone role')
+        .populate({
+          path: 'mcq',
+          populate: { path: 'topic', select: 'name' },
+        })
+        .populate({
+          path: 'topic',
+          select: 'name subject',
+          populate: { path: 'subject', select: 'name' },
+        })
+        .populate('resolvedBy', 'name email')
+        .lean();
+      return res.json(reports);
+    }
+
+    const [reports, total] = await Promise.all([
+      McqReport.find(filter)
+        .sort(sort)
+        .populate('student', 'name email phone role')
+        .populate({
+          path: 'mcq',
+          populate: { path: 'topic', select: 'name' },
+        })
+        .populate({
+          path: 'topic',
+          select: 'name subject',
+          populate: { path: 'subject', select: 'name' },
+        })
+        .populate('resolvedBy', 'name email')
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      McqReport.countDocuments(filter),
+    ]);
+
+    res.json(
+      buildPaginationResponse({
+        data: reports,
+        total,
+        page,
+        limit,
+        extra: { reports },
+      })
+    );
   } catch (err) {
     next(err);
   }

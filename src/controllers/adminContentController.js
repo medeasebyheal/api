@@ -28,6 +28,7 @@ import { GeminiUsageLog } from '../models/GeminiUsageLog.js';
 import { extractGoogleDriveFileId } from '../utils/driveUtils.js';
 import { normalizeMcqOption } from '../utils/mcqUtils.js';
 import { isTableBasedQuestion, validateAndNormalizeTableQuestion } from '../utils/tableQuestionValidator.js';
+import { parsePaginationParams, buildPaginationResponse, escapeRegex } from '../utils/pagination.js';
 import { normalizeEmail } from '../utils/emailNormalizer.js';
 import { FREE_TRIAL_DURATION_MS } from '../config/freeTrial.js';
 import mongoose from 'mongoose';
@@ -358,12 +359,52 @@ export const deleteModule = async (req, res, next) => {
 };
 export const listAllModules = async (req, res, next) => {
   try {
-    const modules = await Module.find()
-      .sort({ createdAt: 1 })
-      .populate('year', 'name')
-      .populate('subjectIds', 'name')
-      .lean();
-    res.json(modules);
+    const { page, limit, skip, search, sortBy, sortOrder, isExplicit } = parsePaginationParams(req.query, 10, 100);
+    const filter = { deleted: { $ne: true } };
+
+    if (req.query.yearId) {
+      filter.year = req.query.yearId;
+    }
+
+    if (search) {
+      const safeSearch = escapeRegex(search);
+      filter.name = new RegExp(safeSearch, 'i');
+    }
+
+    let sort = { createdAt: 1 };
+    if (sortBy && ['name', 'createdAt'].includes(sortBy)) {
+      sort = { [sortBy]: sortOrder };
+    }
+
+    if (!isExplicit && req.query.all !== 'false') {
+      const modules = await Module.find(filter)
+        .sort(sort)
+        .populate('year', 'name')
+        .populate('subjectIds', 'name')
+        .lean();
+      return res.json(modules);
+    }
+
+    const [modules, total] = await Promise.all([
+      Module.find(filter)
+        .sort(sort)
+        .populate('year', 'name')
+        .populate('subjectIds', 'name')
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      Module.countDocuments(filter),
+    ]);
+
+    res.json(
+      buildPaginationResponse({
+        data: modules,
+        total,
+        page,
+        limit,
+        extra: { modules },
+      })
+    );
   } catch (err) {
     next(err);
   }
@@ -474,11 +515,50 @@ export const deleteSubject = async (req, res, next) => {
 };
 export const listAllSubjects = async (req, res, next) => {
   try {
-    const subjects = await Subject.find()
-      .sort({ createdAt: 1 })
-      .populate({ path: 'module', select: 'name year', populate: { path: 'year', select: 'name _id' } })
-      .lean();
-    res.json(subjects);
+    const { page, limit, skip, search, sortBy, sortOrder, isExplicit } = parsePaginationParams(req.query, 10, 100);
+    const filter = { deleted: { $ne: true } };
+
+    if (req.query.moduleId) {
+      filter.module = req.query.moduleId;
+    }
+
+    if (search) {
+      const safeSearch = escapeRegex(search);
+      filter.name = new RegExp(safeSearch, 'i');
+    }
+
+    let sort = { createdAt: 1 };
+    if (sortBy && ['name', 'createdAt'].includes(sortBy)) {
+      sort = { [sortBy]: sortOrder };
+    }
+
+    if (!isExplicit && req.query.all !== 'false') {
+      const subjects = await Subject.find(filter)
+        .sort(sort)
+        .populate({ path: 'module', select: 'name year', populate: { path: 'year', select: 'name _id' } })
+        .lean();
+      return res.json(subjects);
+    }
+
+    const [subjects, total] = await Promise.all([
+      Subject.find(filter)
+        .sort(sort)
+        .populate({ path: 'module', select: 'name year', populate: { path: 'year', select: 'name _id' } })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      Subject.countDocuments(filter),
+    ]);
+
+    res.json(
+      buildPaginationResponse({
+        data: subjects,
+        total,
+        page,
+        limit,
+        extra: { subjects },
+      })
+    );
   } catch (err) {
     next(err);
   }
@@ -573,10 +653,55 @@ export const deleteTopic = async (req, res, next) => {
 };
 export const listAllTopics = async (req, res, next) => {
   try {
-    const topics = await Topic.find()
-      .sort({ createdAt: 1 })
-      .populate({ path: 'subject', select: 'name module', populate: { path: 'module', select: 'name year', populate: { path: 'year', select: 'name _id' } } })
-      .lean();
+    const { page, limit, skip, search, sortBy, sortOrder, isExplicit } = parsePaginationParams(req.query, 10, 100);
+    const filter = { deleted: { $ne: true } };
+
+    if (req.query.subjectId) {
+      filter.subject = req.query.subjectId;
+    }
+
+    if (search) {
+      const safeSearch = escapeRegex(search);
+      filter.name = new RegExp(safeSearch, 'i');
+    }
+
+    let sort = { createdAt: -1 };
+    if (sortBy === 'name-asc') sort = { name: 1 };
+    else if (sortBy === 'name-desc') sort = { name: -1 };
+    else if (sortBy === 'subject') sort = { subject: 1 };
+    else if (sortBy === 'recent') sort = { createdAt: -1 };
+
+    if (!isExplicit && req.query.all !== 'false') {
+      const topics = await Topic.find(filter)
+        .sort(sort)
+        .populate({ path: 'subject', select: 'name module', populate: { path: 'module', select: 'name year', populate: { path: 'year', select: 'name _id' } } })
+        .lean();
+      const topicIds = topics.map((t) => t._id);
+      if (topicIds.length > 0) {
+        const [mcqCounts, ospeCounts] = await Promise.all([
+          Mcq.aggregate([{ $match: { topic: { $in: topicIds }, deleted: { $ne: true } } }, { $group: { _id: '$topic', count: { $sum: 1 } } }]),
+          Ospe.aggregate([{ $match: { topic: { $in: topicIds }, deleted: { $ne: true } } }, { $group: { _id: '$topic', count: { $sum: 1 } } }]),
+        ]);
+        const mcqMap = Object.fromEntries(mcqCounts.map((c) => [c._id.toString(), c.count]));
+        const ospeMap = Object.fromEntries(ospeCounts.map((c) => [c._id.toString(), c.count]));
+        topics.forEach((t) => {
+          t.mcqCount = mcqMap[t._id.toString()] ?? 0;
+          t.ospeCount = ospeMap[t._id.toString()] ?? 0;
+        });
+      }
+      return res.json(topics);
+    }
+
+    const [topics, total] = await Promise.all([
+      Topic.find(filter)
+        .sort(sort)
+        .populate({ path: 'subject', select: 'name module', populate: { path: 'module', select: 'name year', populate: { path: 'year', select: 'name _id' } } })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      Topic.countDocuments(filter),
+    ]);
+
     const topicIds = topics.map((t) => t._id);
     if (topicIds.length > 0) {
       const [mcqCounts, ospeCounts] = await Promise.all([
@@ -590,7 +715,16 @@ export const listAllTopics = async (req, res, next) => {
         t.ospeCount = ospeMap[t._id.toString()] ?? 0;
       });
     }
-    res.json(topics);
+
+    res.json(
+      buildPaginationResponse({
+        data: topics,
+        total,
+        page,
+        limit,
+        extra: { topics },
+      })
+    );
   } catch (err) {
     next(err);
   }
@@ -599,8 +733,41 @@ export const listAllTopics = async (req, res, next) => {
 // MCQs
 export const listMcqs = async (req, res, next) => {
   try {
-    const mcqs = await Mcq.find({ topic: req.params.topicId }).sort({ createdAt: 1 }).lean();
-    res.json(mcqs);
+    const { page, limit, skip, search, sortBy, sortOrder, isExplicit } = parsePaginationParams(req.query, 20, 100);
+    const filter = { topic: req.params.topicId, deleted: { $ne: true } };
+
+    if (search) {
+      const safeSearch = escapeRegex(search);
+      filter.$or = [
+        { question: new RegExp(safeSearch, 'i') },
+        { explanation: new RegExp(safeSearch, 'i') },
+      ];
+    }
+
+    let sort = { createdAt: 1 };
+    if (sortBy && ['question', 'createdAt'].includes(sortBy)) {
+      sort = { [sortBy]: sortOrder };
+    }
+
+    if (!isExplicit && req.query.all !== 'false') {
+      const mcqs = await Mcq.find(filter).sort(sort).lean();
+      return res.json(mcqs);
+    }
+
+    const [mcqs, total] = await Promise.all([
+      Mcq.find(filter).sort(sort).skip(skip).limit(limit).lean(),
+      Mcq.countDocuments(filter),
+    ]);
+
+    res.json(
+      buildPaginationResponse({
+        data: mcqs,
+        total,
+        page,
+        limit,
+        extra: { mcqs },
+      })
+    );
   } catch (err) {
     next(err);
   }
@@ -2064,16 +2231,60 @@ export const upsertProffOtherSubjectOspe = async (req, res, next) => {
 // Admin packages
 export const listPackagesAdmin = async (req, res, next) => {
   try {
-    const filter = {};
+    const { page, limit, skip, search, sortBy, sortOrder, isExplicit } = parsePaginationParams(req.query, 20, 100);
+    const filter = { deleted: { $ne: true } };
+
     if (req.query.programId) {
       filter.program = req.query.programId;
     }
-    const packages = await Package.find(filter)
-      .sort({ year: 1, part: 1 })
-      .populate('moduleIds')
-      .populate('program', 'name code')
-      .lean();
-    res.json(packages);
+    if (req.query.type) {
+      filter.type = req.query.type;
+    }
+    if (req.query.year !== undefined && req.query.year !== '') {
+      filter.year = Number(req.query.year);
+    }
+    if (search) {
+      const safeSearch = escapeRegex(search);
+      filter.$or = [
+        { name: new RegExp(safeSearch, 'i') },
+        { description: new RegExp(safeSearch, 'i') },
+      ];
+    }
+
+    let sort = { year: 1, part: 1 };
+    if (sortBy && ['name', 'price', 'year', 'createdAt'].includes(sortBy)) {
+      sort = { [sortBy]: sortOrder };
+    }
+
+    if (!isExplicit && req.query.all === 'true') {
+      const packages = await Package.find(filter)
+        .sort(sort)
+        .populate('moduleIds')
+        .populate('program', 'name code')
+        .lean();
+      return res.json(packages);
+    }
+
+    const [packages, total] = await Promise.all([
+      Package.find(filter)
+        .sort(sort)
+        .populate('moduleIds')
+        .populate('program', 'name code')
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      Package.countDocuments(filter),
+    ]);
+
+    res.json(
+      buildPaginationResponse({
+        data: packages,
+        total,
+        page,
+        limit,
+        extra: { packages },
+      })
+    );
   } catch (err) {
     next(err);
   }
@@ -2284,8 +2495,44 @@ export const getGeminiUsageLogs = async (req, res, next) => {
 // Admin promo codes
 export const listPromoCodes = async (req, res, next) => {
   try {
-    const codes = await PromoCode.find().sort({ createdAt: -1 }).lean();
-    res.json(codes);
+    const { page, limit, skip, search, sortBy, sortOrder, isExplicit } = parsePaginationParams(req.query, 10, 100);
+    const filter = { deleted: { $ne: true } };
+
+    if (search) {
+      const safeSearch = escapeRegex(search);
+      filter.code = new RegExp(safeSearch, 'i');
+    }
+
+    if (req.query.status === 'active') {
+      filter.isActive = true;
+    } else if (req.query.status === 'inactive') {
+      filter.isActive = false;
+    }
+
+    let sort = { createdAt: -1 };
+    if (sortBy && ['code', 'discountValue', 'usageCount', 'createdAt'].includes(sortBy)) {
+      sort = { [sortBy]: sortOrder };
+    }
+
+    if (!isExplicit && req.query.all === 'true') {
+      const codes = await PromoCode.find(filter).sort(sort).lean();
+      return res.json(codes);
+    }
+
+    const [codes, total] = await Promise.all([
+      PromoCode.find(filter).sort(sort).skip(skip).limit(limit).lean(),
+      PromoCode.countDocuments(filter),
+    ]);
+
+    res.json(
+      buildPaginationResponse({
+        data: codes,
+        total,
+        page,
+        limit,
+        extra: { codes },
+      })
+    );
   } catch (err) {
     next(err);
   }
@@ -2476,7 +2723,12 @@ export const getPromoCodePurchases = async (req, res, next) => {
         page,
         limit,
         total,
+        currentPage: page,
+        pageSize: limit,
+        totalRecords: total,
         totalPages: Math.max(1, Math.ceil(total / limit)),
+        hasNextPage: page < Math.max(1, Math.ceil(total / limit)),
+        hasPreviousPage: page > 1,
       },
     });
   } catch (err) {
@@ -2656,11 +2908,50 @@ export const listAdmins = async (req, res, next) => {
     if (req.user?.role !== 'superadmin') {
       return res.status(403).json({ message: 'Access denied' });
     }
-    const admins = await User.find({ role: { $in: ['admin', 'superadmin'] }, deleted: { $ne: true } })
-      .select('-password')
-      .sort({ createdAt: -1 })
-      .lean();
-    res.json(admins);
+
+    const { page, limit, skip, search, sortBy, sortOrder, isExplicit } = parsePaginationParams(req.query, 20, 100);
+    const filter = { role: { $in: ['admin', 'superadmin'] }, deleted: { $ne: true } };
+
+    if (search) {
+      const safeSearch = escapeRegex(search);
+      filter.$or = [
+        { name: new RegExp(safeSearch, 'i') },
+        { email: new RegExp(safeSearch, 'i') },
+      ];
+    }
+
+    let sort = { createdAt: -1 };
+    if (sortBy && ['name', 'email', 'createdAt'].includes(sortBy)) {
+      sort = { [sortBy]: sortOrder };
+    }
+
+    if (!isExplicit && req.query.all === 'true') {
+      const admins = await User.find(filter)
+        .select('-password')
+        .sort(sort)
+        .lean();
+      return res.json(admins);
+    }
+
+    const [admins, total] = await Promise.all([
+      User.find(filter)
+        .select('-password')
+        .sort(sort)
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      User.countDocuments(filter),
+    ]);
+
+    res.json(
+      buildPaginationResponse({
+        data: admins,
+        total,
+        page,
+        limit,
+        extra: { admins },
+      })
+    );
   } catch (err) {
     next(err);
   }

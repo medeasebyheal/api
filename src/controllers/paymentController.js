@@ -7,6 +7,7 @@ import { Package } from '../models/Package.js';
 import { Plan } from '../models/Plan.js';
 import { sendPaymentApproved, sendPaymentRejected, sendAccountVerified, sendPaymentReceived } from '../utils/email.js';
 import { getUserUniversityType, getPackageUniversityType } from '../utils/access.js';
+import { parsePaginationParams, buildPaginationResponse, escapeRegex } from '../utils/pagination.js';
 
 export const create = async (req, res, next) => {
   try {
@@ -204,16 +205,90 @@ export const list = async (req, res, next) => {
       return res.status(403).json({ message: 'Access denied. Revenue and payments are only available to super admin.' });
     }
 
+    const { page, limit, skip, search, sortBy, sortOrder } = parsePaginationParams(req.query, 10, 100);
+
     const filter = req.user.role === 'superadmin' ? {} : { user: req.user._id };
 
-    const payments = await Payment.find(filter)
-      .populate('user', 'name email')
-      .populate('package')
-      .populate('promoCode', 'code discountType discountValue')
-      .sort({ createdAt: -1 })
-      .lean();
+    // Filter by status (pending, approved, rejected)
+    if (req.query.status && ['pending', 'approved', 'rejected'].includes(req.query.status)) {
+      filter.status = req.query.status;
+    }
 
-    res.json(payments);
+    // Filter by package if specified
+    if (req.query.packageId) {
+      filter.package = req.query.packageId;
+    }
+
+    // Server-side search across user name, user email, subscriptionId, and package name
+    if (search) {
+      const safeSearch = escapeRegex(search);
+      const regex = new RegExp(safeSearch, 'i');
+
+      const [matchingUsers, matchingPackages] = await Promise.all([
+        User.find({
+          $or: [{ name: regex }, { email: regex }],
+        })
+          .select('_id')
+          .lean(),
+        Package.find({
+          name: regex,
+        })
+          .select('_id')
+          .lean(),
+      ]);
+
+      const userIds = matchingUsers.map((u) => u._id);
+      const packageIds = matchingPackages.map((p) => p._id);
+
+      filter.$or = [
+        { subscriptionId: regex },
+        ...(userIds.length > 0 ? [{ user: { $in: userIds } }] : []),
+        ...(packageIds.length > 0 ? [{ package: { $in: packageIds } }] : []),
+      ];
+    }
+
+    // Sorting
+    let sort = { createdAt: -1 };
+    if (sortBy && ['createdAt', 'amount', 'status'].includes(sortBy)) {
+      sort = { [sortBy]: sortOrder };
+    }
+
+    const [payments, total, totalRevenueAgg, pendingCount] = await Promise.all([
+      Payment.find(filter)
+        .populate('user', 'name email contact college university')
+        .populate('package')
+        .populate('promoCode', 'code discountType discountValue')
+        .sort(sort)
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      Payment.countDocuments(filter),
+      req.user.role === 'superadmin'
+        ? Payment.aggregate([
+            { $match: { status: 'approved' } },
+            { $group: { _id: null, total: { $sum: '$amount' } } },
+          ])
+        : Promise.resolve([]),
+      req.user.role === 'superadmin'
+        ? Payment.countDocuments({ status: 'pending' })
+        : Promise.resolve(0),
+    ]);
+
+    const totalRevenue = totalRevenueAgg[0]?.total || 0;
+
+    res.json(
+      buildPaginationResponse({
+        data: payments,
+        total,
+        page,
+        limit,
+        extra: {
+          payments, // backward compatibility for consumers expecting response.payments
+          totalRevenue,
+          pendingCount,
+        },
+      })
+    );
   } catch (err) {
     next(err);
   }

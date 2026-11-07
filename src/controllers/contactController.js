@@ -1,5 +1,5 @@
 import Contact from '../models/Contact.js';
-import escapeStringRegexp from 'escape-string-regexp';
+import { parsePaginationParams, buildPaginationResponse, escapeRegex } from '../utils/pagination.js';
 
 export async function createContact(req, res, next) {
   try {
@@ -25,26 +25,47 @@ export async function createContact(req, res, next) {
 
 export async function listContacts(req, res, next) {
   try {
-    const page = Math.max(1, parseInt(req.query.page) || 1);
-    const limit = Math.min(parseInt(req.query.limit) || 20, 200);
+    const { page, limit, skip, search, sortBy, sortOrder } = parsePaginationParams(req.query, 20, 100);
     const q = {};
     if (req.query.resolved === 'true') q.resolved = true;
     if (req.query.resolved === 'false') q.resolved = false;
-    if (req.query.search) {
-      const s = escapeStringRegexp(req.query.search);
+    if (search) {
+      const s = escapeRegex(search);
       q.$or = [
         { name: { $regex: s, $options: 'i' } },
         { email: { $regex: s, $options: 'i' } },
         { subject: { $regex: s, $options: 'i' } },
       ];
     }
-    const total = await Contact.countDocuments(q);
-    const docs = await Contact.find(q)
-      .sort({ createdAt: -1 })
-      .skip((page - 1) * limit)
-      .limit(limit)
-      .lean();
-    res.json({ docs, total, page, limit });
+
+    let sort = { createdAt: -1 };
+    if (sortBy && ['name', 'email', 'createdAt', 'resolved'].includes(sortBy)) {
+      sort = { [sortBy]: sortOrder };
+    }
+
+    const [docs, total] = await Promise.all([
+      Contact.find(q)
+        .sort(sort)
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      Contact.countDocuments(q),
+    ]);
+
+    res.json(
+      buildPaginationResponse({
+        data: docs,
+        total,
+        page,
+        limit,
+        extra: {
+          docs,
+          total,
+          page,
+          limit,
+        },
+      })
+    );
   } catch (err) {
     next(err);
   }
