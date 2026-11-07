@@ -594,7 +594,14 @@ export const listAllSubjects = async (req, res, next) => {
     if (!isExplicit && req.query.all !== 'false') {
       const subjects = await Subject.find(filter)
         .sort(sort)
-        .populate({ path: 'module', select: 'name year', populate: { path: 'year', select: 'name _id' } })
+        .populate({
+          path: 'module',
+          select: 'name year program',
+          populate: [
+            { path: 'year', select: 'name program _id', populate: { path: 'program', select: 'name code _id' } },
+            { path: 'program', select: 'name code _id' },
+          ],
+        })
         .lean();
       return res.json(subjects);
     }
@@ -602,7 +609,14 @@ export const listAllSubjects = async (req, res, next) => {
     const [subjects, total] = await Promise.all([
       Subject.find(filter)
         .sort(sort)
-        .populate({ path: 'module', select: 'name year', populate: { path: 'year', select: 'name _id' } })
+        .populate({
+          path: 'module',
+          select: 'name year program',
+          populate: [
+            { path: 'year', select: 'name program _id', populate: { path: 'program', select: 'name code _id' } },
+            { path: 'program', select: 'name code _id' },
+          ],
+        })
         .skip(skip)
         .limit(limit)
         .lean(),
@@ -778,7 +792,18 @@ export const listAllTopics = async (req, res, next) => {
     if (!isExplicit && req.query.all !== 'false') {
       const topics = await Topic.find(filter)
         .sort(sort)
-        .populate({ path: 'subject', select: 'name module', populate: { path: 'module', select: 'name year', populate: { path: 'year', select: 'name _id' } } })
+        .populate({
+          path: 'subject',
+          select: 'name module',
+          populate: {
+            path: 'module',
+            select: 'name year program',
+            populate: [
+              { path: 'year', select: 'name program _id', populate: { path: 'program', select: 'name code _id' } },
+              { path: 'program', select: 'name code _id' },
+            ],
+          },
+        })
         .lean();
       const topicIds = topics.map((t) => t._id);
       if (topicIds.length > 0) {
@@ -799,7 +824,18 @@ export const listAllTopics = async (req, res, next) => {
     const [topics, total] = await Promise.all([
       Topic.find(filter)
         .sort(sort)
-        .populate({ path: 'subject', select: 'name module', populate: { path: 'module', select: 'name year', populate: { path: 'year', select: 'name _id' } } })
+        .populate({
+          path: 'subject',
+          select: 'name module',
+          populate: {
+            path: 'module',
+            select: 'name year program',
+            populate: [
+              { path: 'year', select: 'name program _id', populate: { path: 'program', select: 'name code _id' } },
+              { path: 'program', select: 'name code _id' },
+            ],
+          },
+        })
         .skip(skip)
         .limit(limit)
         .lean(),
