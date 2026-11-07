@@ -268,8 +268,10 @@ describe('Grand Test Builder - Guess Until Correct Scoring Regression Suite', ()
         },
       };
 
-      const webResult = calculateGrandTestScoring({ mcqs: [sampleMcqs[0], sampleMcqs[1]], ...webPayload });
-      const mobileResult = calculateGrandTestScoring({ mcqs: [sampleMcqs[0], sampleMcqs[1]], ...mobilePayload });
+      const q1 = JSON.parse(JSON.stringify(sampleMcqs[0]));
+      const q2 = JSON.parse(JSON.stringify(sampleMcqs[1]));
+      const webResult = calculateGrandTestScoring({ mcqs: [q1, q2], ...JSON.parse(JSON.stringify(webPayload)) });
+      const mobileResult = calculateGrandTestScoring({ mcqs: [q1, q2], ...JSON.parse(JSON.stringify(mobilePayload)) });
 
       assert.deepEqual(webResult.score, mobileResult.score);
       assert.deepEqual(webResult.percentage, mobileResult.percentage);

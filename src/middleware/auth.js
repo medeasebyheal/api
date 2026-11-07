@@ -18,7 +18,7 @@ export const auth = async (req, res, next) => {
 
     // Fetch user and session in parallel using lean queries
     const [user, session] = await Promise.all([
-      User.findById(decoded.userId).select('-password').lean(),
+      User.findById(decoded.userId).select('-password').populate('program', 'name code durationYears').lean(),
       Session.findById(decoded.sid).lean().catch(() => null)
     ]);
 
@@ -57,7 +57,7 @@ export const optionalAuth = async (req, res, next) => {
     if (!token) return next();
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
     if (!decoded.userId) return next();
-    const user = await User.findById(decoded.userId).select('-password').lean();
+    const user = await User.findById(decoded.userId).select('-password').populate('program', 'name code durationYears').lean();
     if (user && !user.isBlocked) {
       req.user = user;
     }

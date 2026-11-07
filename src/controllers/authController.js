@@ -22,6 +22,7 @@ import { Payment } from '../models/Payment.js';
 import { TopicAttempt } from '../models/TopicAttempt.js';
 import { sendPasswordResetEmail } from '../utils/email.js';
 import { getReviewerEmail } from '../utils/access.js';
+import { normalizeEmail, getLegacyDotlessGmailVariant } from '../utils/emailNormalizer.js';
 import {
   activateUserTrial,
   parseAcademicYear,
@@ -43,7 +44,8 @@ function generateOtp(length = 6) {
 
 export const register = async (req, res, next) => {
   try {
-    const { name, email, password, contact, university, college, academicYear, year, academicDetails } = req.body;
+    const { name, password, contact, university, college, academicYear, year, academicDetails } = req.body;
+    const email = normalizeEmail(req.body.email);
     // basic server-side validation
     if (!name || !String(name).trim()) return res.status(400).json({ message: 'Full name is required' });
     if (!email || !/^\S+@\S+\.\S+$/.test(email)) return res.status(400).json({ message: 'A valid email is required' });
@@ -81,7 +83,8 @@ export const register = async (req, res, next) => {
 
 export const verifyOtp = async (req, res, next) => {
   try {
-    const { email, otp, name, password, contact, university, college, academicYear, year, academicDetails } = req.body;
+    const { otp, name, password, contact, university, college, academicYear, year, academicDetails } = req.body;
+    const email = normalizeEmail(req.body.email);
     if (!email || !otp) {
       return res.status(400).json({ message: 'Email and verification code are required' });
     }
@@ -104,9 +107,21 @@ export const verifyOtp = async (req, res, next) => {
       return res.status(400).json({ message: 'A valid academic year (First Year, Second Year, Third Year, Fourth Year, or Fifth Year) is required' });
     }
 
+    const { program } = req.body;
+    let programDoc = null;
+    const requestedProgramId = program || academicDetails?.programId;
+    if (requestedProgramId) {
+      programDoc = await Program.findOne({ _id: requestedProgramId, deleted: { $ne: true } });
+    }
+    if (!programDoc) {
+      programDoc = await Program.findOne({ isDefault: true, deleted: { $ne: true } }) || await Program.findOne({ code: 'MBBS', deleted: { $ne: true } });
+    }
+
     const mergedAcademicDetails = {
       ...(academicDetails || {}),
       year: parsedYear,
+      programId: programDoc?._id || undefined,
+      programName: programDoc?.name || programDoc?.code || undefined,
     };
 
     const user = await User.create({
@@ -116,6 +131,7 @@ export const verifyOtp = async (req, res, next) => {
       contact: contact || '',
       university,
       college,
+      program: programDoc?._id || undefined,
       academicDetails: mergedAcademicDetails,
       role: 'student',
       isVerified: true,
@@ -145,7 +161,7 @@ export const verifyOtp = async (req, res, next) => {
     });
     const token = signToken(user._id, session._id);
     const [u, packages] = await Promise.all([
-      User.findById(user._id).select('-password').lean(),
+      User.findById(user._id).select('-password').populate('program', 'name code durationYears').lean(),
       UserPackage.find({ user: user._id, status: 'active' }).populate('package').lean(),
     ]);
 
@@ -163,21 +179,91 @@ export const verifyOtp = async (req, res, next) => {
 
 export const login = async (req, res, next) => {
   try {
-    const { email, password, deviceId, deviceName } = req.body;
-    const user = await User.findOne({ email }).select('+password');
+    const { email, password, deviceId, deviceName } = req.body || {};
+
+    if (!email || (typeof email === 'string' && !email.trim())) {
+      return res.status(400).json({
+        code: 'MISSING_EMAIL',
+        message: 'Please enter your email address.',
+      });
+    }
+
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    const cleanEmail = normalizeEmail(email);
+    if (!emailRegex.test(cleanEmail)) {
+      return res.status(400).json({
+        code: 'INVALID_EMAIL',
+        message: 'Please enter a valid email address.',
+      });
+    }
+
+    if (!password || (typeof password === 'string' && !password.trim())) {
+      return res.status(400).json({
+        code: 'MISSING_PASSWORD',
+        message: 'Please enter your password.',
+      });
+    }
+
+    let user = await User.findOne({ email: cleanEmail }).select('+password').populate('program', 'name code durationYears');
+    let isLegacyDotlessMatch = false;
+
+    // Approach 1: Self-healing fallback for existing Gmail accounts stored without dots
     if (!user) {
-      return res.status(401).json({ message: 'Invalid email or password' });
+      const legacyVariant = getLegacyDotlessGmailVariant(cleanEmail);
+      if (legacyVariant) {
+        const fallbackUser = await User.findOne({ email: legacyVariant }).select('+password').populate('program', 'name code durationYears');
+        if (fallbackUser) {
+          user = fallbackUser;
+          isLegacyDotlessMatch = true;
+        }
+      }
     }
+
+    if (!user) {
+      return res.status(404).json({
+        code: 'EMAIL_NOT_FOUND',
+        message: 'No account found with this email address. Please check your email or sign up.',
+      });
+    }
+
     if (user.isBlocked) {
-      return res.status(401).json({ message: 'Account blocked' });
-    }
-    const match = await user.comparePassword(password);
-    if (!match) {
-      return res.status(401).json({ message: 'Invalid email or password' });
+      return res.status(403).json({
+        code: 'ACCOUNT_BLOCKED',
+        message: 'Your account is currently unavailable. Please contact support.',
+      });
     }
 
     const reviewerEmail = getReviewerEmail();
-    const isReviewer = Boolean(user.isReviewer === true || (user.email || '').toLowerCase().trim() === reviewerEmail);
+    const isReviewer = Boolean(user.isReviewer === true || normalizeEmail(user.email) === reviewerEmail);
+
+    if (user.isVerified === false && !isReviewer) {
+      return res.status(403).json({
+        code: 'ACCOUNT_NOT_VERIFIED',
+        message: 'Please verify your email address before logging in.',
+      });
+    }
+
+    const match = await user.comparePassword(password);
+    if (!match) {
+      return res.status(401).json({
+        code: 'INCORRECT_PASSWORD',
+        message: 'Incorrect password. Please try again.',
+      });
+    }
+
+    // If login succeeded via legacy dotless match, self-heal: migrate account to user's intended dotted email
+    if (isLegacyDotlessMatch) {
+      try {
+        const collision = await User.findOne({ email: cleanEmail, _id: { $ne: user._id } });
+        if (!collision) {
+          await User.updateOne({ _id: user._id }, { $set: { email: cleanEmail } });
+          user.email = cleanEmail;
+          console.log(`[SELF-HEAL EMAIL] Account ${user._id} migrated from dotless to dotted: ${cleanEmail}`);
+        }
+      } catch (err) {
+        console.warn('[SELF-HEAL EMAIL WARN] Failed to update email:', err.message);
+      }
+    }
 
     // 2FA / NEW DEVICE EMAIL VERIFICATION CHECK (Skipped exclusively for dedicated Google Play reviewer account)
     if (user.role === 'student' && deviceId && !isReviewer) {
@@ -185,9 +271,9 @@ export const login = async (req, res, next) => {
       if (!isTrusted) {
         const otp = generateOtp(6);
         const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
-        await OtpVerification.deleteMany({ email });
-        await OtpVerification.create({ email, otp, expiresAt });
-        const otpResult = await sendOtpVerification(email, otp, user.name);
+        await OtpVerification.deleteMany({ email: user.email });
+        await OtpVerification.create({ email: user.email, otp, expiresAt });
+        const otpResult = await sendOtpVerification(user.email, otp, user.name);
         if (!otpResult.sent) {
           console.error('[2FA OTP EMAIL ERROR]', otpResult.error);
           return res.status(500).json({
@@ -199,7 +285,7 @@ export const login = async (req, res, next) => {
 
         return res.json({
           require2FA: true,
-          email,
+          email: user.email,
           message: 'New device detected. Verification code sent to your email.'
         });
       }
@@ -249,7 +335,11 @@ export const login = async (req, res, next) => {
       expiresIn: process.env.JWT_EXPIRES_IN || '7d',
     });
   } catch (err) {
-    next(err);
+    console.error('[AUTH LOGIN ERROR]', err.message || err);
+    return res.status(500).json({
+      code: 'SERVER_ERROR',
+      message: 'We’re unable to connect to the server right now. Please try again later.',
+    });
   }
 };
 
@@ -259,11 +349,24 @@ export const verifyLogin2FA = async (req, res, next) => {
     if (!email || !otp || !deviceId) {
       return res.status(400).json({ message: 'Email, OTP and deviceId are required' });
     }
+    const cleanEmail = normalizeEmail(email);
 
-    const [user, record] = await Promise.all([
-      User.findOne({ email }),
-      OtpVerification.findOne({ email, otp })
+    let [user, record] = await Promise.all([
+      User.findOne({ email: cleanEmail }),
+      OtpVerification.findOne({ email: cleanEmail, otp })
     ]);
+
+    let isLegacyDotlessMatch = false;
+    if (!user) {
+      const legacyVariant = getLegacyDotlessGmailVariant(cleanEmail);
+      if (legacyVariant) {
+        user = await User.findOne({ email: legacyVariant });
+        if (!record) {
+          record = await OtpVerification.findOne({ email: legacyVariant, otp });
+        }
+        if (user) isLegacyDotlessMatch = true;
+      }
+    }
 
     if (!user) return res.status(404).json({ message: 'User not found' });
 
@@ -272,6 +375,18 @@ export const verifyLogin2FA = async (req, res, next) => {
     }
 
     await OtpVerification.deleteOne({ _id: record._id });
+
+    if (isLegacyDotlessMatch) {
+      try {
+        const collision = await User.findOne({ email: cleanEmail, _id: { $ne: user._id } });
+        if (!collision) {
+          await User.updateOne({ _id: user._id }, { $set: { email: cleanEmail } });
+          user.email = cleanEmail;
+        }
+      } catch (err) {
+        console.warn('[SELF-HEAL 2FA WARN] Failed to update email:', err.message);
+      }
+    }
 
     // Add device to trusted devices if not already added
     const deviceExists = (user.trustedDevices || []).some(d => d.deviceId === deviceId);
@@ -400,9 +515,15 @@ export const logout = async (req, res, next) => {
 
 export const forgotPassword = async (req, res, next) => {
   try {
-    const { email } = req.body;
+    const email = normalizeEmail(req.body.email);
     if (!email) return res.status(400).json({ message: 'Email is required' });
-    const user = await User.findOne({ email });
+    let user = await User.findOne({ email });
+    if (!user) {
+      const legacyVariant = getLegacyDotlessGmailVariant(email);
+      if (legacyVariant) {
+        user = await User.findOne({ email: legacyVariant });
+      }
+    }
     if (!user) {
       // respond with success to avoid exposing registered emails
       return res.json({ message: 'If this email exists, a password reset link has been sent' });
@@ -424,16 +545,25 @@ export const forgotPassword = async (req, res, next) => {
 
 export const resetPassword = async (req, res, next) => {
   try {
-    const { token, email, password } = req.body;
+    const { token, password } = req.body;
+    const email = normalizeEmail(req.body.email);
     if (!token || !email || !password) return res.status(400).json({ message: 'Token, email and new password are required' });
     const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
     const record = await PasswordResetToken.findOne({ tokenHash, used: false, expiresAt: { $gt: new Date() } }).populate('user');
-    if (!record || !record.user || String(record.user.email).toLowerCase() !== String(email).toLowerCase()) {
+    
+    const recordUserEmail = record?.user ? normalizeEmail(record.user.email) : '';
+    const legacyVariant = getLegacyDotlessGmailVariant(email);
+    const emailMatches = recordUserEmail === email || (legacyVariant && recordUserEmail === legacyVariant);
+
+    if (!record || !record.user || !emailMatches) {
       return res.status(400).json({ message: 'Invalid or expired token' });
     }
     const user = await User.findById(record.user._id).select('+password');
     if (!user) return res.status(404).json({ message: 'User not found' });
     user.password = password;
+    if (user.email !== email && legacyVariant && normalizeEmail(user.email) === legacyVariant) {
+      user.email = email;
+    }
     await user.save();
     record.used = true;
     await record.save();
@@ -515,19 +645,47 @@ export const pingStreak = async (req, res, next) => {
 
 export const updateProfile = async (req, res, next) => {
   try {
-    const { name, contact, university, college, academicDetails } = req.body;
+    const { name, contact, university, college, academicDetails, program } = req.body;
+
+    const existingUser = await User.findById(req.user._id);
+    if (!existingUser) return res.status(404).json({ message: 'User not found' });
+
+    let programDoc = null;
+    const targetProgId = program || academicDetails?.programId || existingUser.program;
+    if (targetProgId) {
+      programDoc = await Program.findOne({ _id: targetProgId, deleted: { $ne: true } });
+    }
+    if (!programDoc) {
+      programDoc = await Program.findOne({ isDefault: true, deleted: { $ne: true } }) || await Program.findOne({ code: 'MBBS', deleted: { $ne: true } });
+    }
+
+    const mergedAcademicDetails = {
+      ...(existingUser.academicDetails ? (existingUser.academicDetails.toObject ? existingUser.academicDetails.toObject() : existingUser.academicDetails) : {}),
+      ...(academicDetails || {}),
+      programId: programDoc?._id || undefined,
+      programName: programDoc?.name || programDoc?.code || undefined,
+    };
+
+    const updateFields = {
+      name: name !== undefined ? name : existingUser.name,
+      contact: contact !== undefined ? contact : existingUser.contact,
+      university: university !== undefined ? university : existingUser.university,
+      college: college !== undefined ? college : existingUser.college,
+      program: programDoc?._id || undefined,
+      academicDetails: mergedAcademicDetails,
+    };
+
     const user = await User.findByIdAndUpdate(
       req.user._id,
-      { name, contact, university, college, academicDetails },
+      updateFields,
       { new: true, runValidators: true }
-    ).select('-password');
-    if (!user) return res.status(404).json({ message: 'User not found' });
+    ).select('-password').populate('program', 'name code durationYears');
 
     // Note: Academic-year changes DO NOT automatically activate new trials or reset existing trials.
     // Preserves existing trial records and prevents unauthorized trial access across years.
 
     const packages = await UserPackage.find({ user: user._id, status: 'active' }).populate('package').lean();
-    const userObj = { ...user.toObject(), packages };
+    const userObj = { ...(user.toObject ? user.toObject() : user), packages };
     userObj.eligibleFreeTrial = getEligibleTrialModuleForYear(userObj.academicDetails?.year);
     res.json({ user: userObj });
   } catch (err) {
@@ -616,7 +774,8 @@ export const createAdmin = async (req, res, next) => {
     if (provided !== secret) {
       return res.status(403).json({ message: 'Invalid secret' });
     }
-    const { name, email, password, contact } = req.body;
+    const { name, password, contact } = req.body;
+    const email = normalizeEmail(req.body.email);
     if (!contact || String(contact).replace(/\D/g, '').length < 10) return res.status(400).json({ message: 'A valid contact number is required' });
     const existing = await User.findOne({ email });
     if (existing) {
@@ -670,7 +829,7 @@ export const deleteAccount = async (req, res, next) => {
     // Defensive check: Do not allow deletion of superadmin or dedicated Google Play reviewer account
     const reviewerEmail = getReviewerEmail();
     const isReviewer = Boolean(
-      user.isReviewer === true || (user.email || '').toLowerCase().trim() === reviewerEmail
+      user.isReviewer === true || normalizeEmail(user.email) === reviewerEmail
     );
 
     if (user.role === 'superadmin' || isReviewer) {

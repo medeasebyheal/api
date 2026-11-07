@@ -8,6 +8,7 @@ import { Year } from '../models/Year.js';
 import { Plan } from '../models/Plan.js';
 import { Package } from '../models/Package.js';
 import { parseAcademicYear, isFreeTrialPackage, isConfiguredTrialModule } from '../config/freeTrial.js';
+import { normalizeEmail } from './emailNormalizer.js';
 
 export const isDev = () => Boolean(
   process.env.NODE_ENV === 'development' &&
@@ -15,25 +16,25 @@ export const isDev = () => Boolean(
   process.env.ENFORCE_ACCESS !== 'true'
 );
 
-export const getReviewerEmail = () => (process.env.REVIEWER_EMAIL || 'playreview@medeasebyheal.com').toLowerCase().trim();
+export const getReviewerEmail = () => normalizeEmail(process.env.REVIEWER_EMAIL || 'playreview@medeasebyheal.com');
 
 export async function isReviewerUser(userOrId) {
   if (!userOrId) return false;
   const reviewerEmail = getReviewerEmail();
 
   if (typeof userOrId === 'object') {
-    const email = (userOrId.email || '').toLowerCase().trim();
+    const email = normalizeEmail(userOrId.email);
     if (email === reviewerEmail || userOrId.isReviewer === true) return true;
     if (userOrId.isReviewer === false && email && email !== reviewerEmail) return false;
     if (userOrId._id && !email && userOrId.isReviewer === undefined) {
       const user = await User.findById(userOrId._id).select('email isReviewer').lean().catch(() => null);
-      return Boolean(user && ((user.email || '').toLowerCase().trim() === reviewerEmail || user.isReviewer === true));
+      return Boolean(user && (normalizeEmail(user.email) === reviewerEmail || user.isReviewer === true));
     }
     return false;
   }
 
   const user = await User.findById(userOrId).select('email isReviewer').lean().catch(() => null);
-  return Boolean(user && ((user.email || '').toLowerCase().trim() === reviewerEmail || user.isReviewer === true));
+  return Boolean(user && (normalizeEmail(user.email) === reviewerEmail || user.isReviewer === true));
 }
 
 /**

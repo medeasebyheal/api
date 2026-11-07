@@ -12,7 +12,10 @@ export const authApiLimiter = rateLimit({
     standardHeaders: true,
     legacyHeaders: false,
     handler: (req, res, next, options) => {
-        return res.status(options.statusCode).json({ message: 'Too many requests from this IP, please try again after 1 minute.' });
+        return res.status(options.statusCode || 429).json({
+            code: 'TOO_MANY_ATTEMPTS',
+            message: 'Too many login attempts. Please wait a while before trying again.'
+        });
     }
 });
 export const contactLimiter = noop;

@@ -3,6 +3,7 @@ import { body, validationResult } from 'express-validator';
 import { contactLimiter } from '../middleware/publicRateLimit.js';
 import { auth, requireRole } from '../middleware/auth.js';
 import { createContact, listContacts, markResolved, deleteContact } from '../controllers/contactController.js';
+import { normalizeEmail } from '../utils/emailNormalizer.js';
 
 const router = Router();
 
@@ -18,7 +19,7 @@ router.post(
   contactLimiter,
   [
     body('name').optional().trim().escape(),
-    body('email').isEmail().normalizeEmail().withMessage('Valid email required'),
+    body('email').customSanitizer(normalizeEmail).isEmail().withMessage('Valid email required'),
     body('phone').optional().trim().escape(),
     body('subject').optional().trim().escape(),
     body('message').trim().notEmpty().withMessage('Message is required').escape(),

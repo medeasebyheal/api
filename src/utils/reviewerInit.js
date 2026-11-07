@@ -3,6 +3,7 @@ import { Package } from '../models/Package.js';
 import { UserPackage } from '../models/UserPackage.js';
 import { Year } from '../models/Year.js';
 import { getReviewerEmail } from './access.js';
+import { normalizeEmail } from './emailNormalizer.js';
 
 let isInitialized = false;
 
@@ -15,7 +16,7 @@ export const REVIEWER_ACCOUNTS = [
   },
   {
     name: 'MedEase App Store Reviewer Account',
-    getEmail: () => (process.env.APP_REVIEWER_EMAIL || 'appstorereview@medeasebyheal.com').toLowerCase().trim(),
+    getEmail: () => normalizeEmail(process.env.APP_REVIEWER_EMAIL || 'appstorereview@medeasebyheal.com'),
     university: 'Apple App Store Review',
     college: 'App Certification Center',
   },

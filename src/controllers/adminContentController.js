@@ -28,6 +28,7 @@ import { GeminiUsageLog } from '../models/GeminiUsageLog.js';
 import { extractGoogleDriveFileId } from '../utils/driveUtils.js';
 import { normalizeMcqOption } from '../utils/mcqUtils.js';
 import { isTableBasedQuestion, validateAndNormalizeTableQuestion } from '../utils/tableQuestionValidator.js';
+import { normalizeEmail } from '../utils/emailNormalizer.js';
 import { FREE_TRIAL_DURATION_MS } from '../config/freeTrial.js';
 import mongoose from 'mongoose';
 import { ensureReviewerAccount } from '../utils/reviewerInit.js';
@@ -325,7 +326,12 @@ export const listModules = async (req, res, next) => {
 };
 export const createModule = async (req, res, next) => {
   try {
-    const mod = await Module.create({ ...req.body, year: req.params.yearId });
+    let programId = req.body.program;
+    if (!programId && req.params.yearId) {
+      const parentYear = await Year.findById(req.params.yearId);
+      if (parentYear?.program) programId = parentYear.program;
+    }
+    const mod = await Module.create({ ...req.body, year: req.params.yearId, ...(programId ? { program: programId } : {}) });
     res.status(201).json(mod);
   } catch (err) {
     next(err);
@@ -2669,13 +2675,14 @@ export const createAdminUser = async (req, res, next) => {
     if (!email || !password || String(password).length < 6) {
       return res.status(400).json({ message: 'Email and password (min 6 characters) required' });
     }
-    const existing = await User.findOne({ email: String(email).toLowerCase().trim() });
+    const cleanEmail = normalizeEmail(email);
+    const existing = await User.findOne({ email: cleanEmail });
     if (existing) {
       return res.status(400).json({ message: 'Email already registered' });
     }
     const user = await User.create({
-      name: (name || email.split('@')[0] || 'Admin').trim(),
-      email: String(email).toLowerCase().trim(),
+      name: (name || cleanEmail.split('@')[0] || 'Admin').trim(),
+      email: cleanEmail,
       password: String(password),
       role: 'admin',
       isVerified: true,

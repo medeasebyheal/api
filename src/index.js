@@ -256,7 +256,13 @@ app.use((err, req, res, _next) => {
   const status = err.status || err.statusCode || 500;
   res.locals._errorMessage = err.message || 'Server error';
   console.error('[API Error]', err.message || err);
-  res.status(status).json({ message: err.message || 'Server error' });
+  const userMessage = status >= 500
+    ? 'We’re unable to connect to the server right now. Please try again later.'
+    : (err.message || 'Server error');
+  res.status(status).json({
+    code: err.code || (status >= 500 ? 'SERVER_ERROR' : 'ERROR'),
+    message: userMessage,
+  });
 });
 
 // Only listen when not in serverless / worker mode.

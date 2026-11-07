@@ -3,6 +3,7 @@ import multer from 'multer';
 import { body, validationResult } from 'express-validator';
 import { auth } from '../middleware/auth.js';
 import { authApiLimiter } from '../middleware/publicRateLimit.js';
+import { normalizeEmail } from '../utils/emailNormalizer.js';
 import {
   register,
   login,
@@ -36,12 +37,46 @@ const validate = (req, res, next) => {
   next();
 };
 
+const validateLogin = (req, res, next) => {
+  const rawEmail = req.body?.email;
+  const password = req.body?.password;
+
+  if (!rawEmail || (typeof rawEmail === 'string' && !rawEmail.trim())) {
+    return res.status(400).json({
+      code: 'MISSING_EMAIL',
+      message: 'Please enter your email address.',
+    });
+  }
+
+  const cleanEmail = normalizeEmail(rawEmail);
+  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  if (!emailRegex.test(cleanEmail)) {
+    return res.status(400).json({
+      code: 'INVALID_EMAIL',
+      message: 'Please enter a valid email address.',
+    });
+  }
+
+  if (!password || (typeof password === 'string' && !password.trim())) {
+    return res.status(400).json({
+      code: 'MISSING_PASSWORD',
+      message: 'Please enter your password.',
+    });
+  }
+
+  req.body.email = cleanEmail;
+  next();
+};
+
 router.post(
   '/register',
   authApiLimiter,
   [
     body('name').trim().notEmpty().withMessage('Name is required'),
-    body('email').isEmail().normalizeEmail().withMessage('Valid email required'),
+    body('email')
+      .customSanitizer(normalizeEmail)
+      .isEmail()
+      .withMessage('Valid email required'),
     body('password').isLength({ min: 6 }).withMessage('Password must be at least 6 characters'),
     body('academicYear').custom((val, { req }) => {
       const parsed = parseAcademicYear(val ?? req.body?.year ?? req.body?.academicDetails?.year);
@@ -59,7 +94,10 @@ router.post(
   '/verify-otp',
   authApiLimiter,
   [
-    body('email').isEmail().normalizeEmail().withMessage('Valid email required'),
+    body('email')
+      .customSanitizer(normalizeEmail)
+      .isEmail()
+      .withMessage('Valid email required'),
     body('otp').trim().notEmpty().withMessage('OTP is required'),
     body('name').trim().notEmpty().withMessage('Name is required'),
     body('password').isLength({ min: 6 }).withMessage('Password must be at least 6 characters'),
@@ -78,11 +116,7 @@ router.post(
 router.post(
   '/login',
   authApiLimiter,
-  [
-    body('email').isEmail().normalizeEmail(),
-    body('password').notEmpty(),
-  ],
-  validate,
+  validateLogin,
   login
 );
 
@@ -90,7 +124,7 @@ router.post(
   '/verify-login-2fa',
   authApiLimiter,
   [
-    body('email').isEmail().normalizeEmail(),
+    body('email').customSanitizer(normalizeEmail).isEmail(),
     body('otp').notEmpty(),
     body('deviceId').notEmpty(),
   ],
@@ -118,19 +152,19 @@ router.delete('/delete-account', auth, deleteAccount);
 router.post('/delete-account', auth, deleteAccount);
 router.delete('/account', auth, deleteAccount);
 router.post('/forgot-password', authApiLimiter, [
-  body('email').isEmail().normalizeEmail().withMessage('Valid email required'),
+  body('email').customSanitizer(normalizeEmail).isEmail().withMessage('Valid email required'),
 ], validate, forgotPassword);
 
 router.post('/reset-password', [
   body('token').trim().notEmpty().withMessage('Token is required'),
-  body('email').isEmail().normalizeEmail().withMessage('Valid email required'),
+  body('email').customSanitizer(normalizeEmail).isEmail().withMessage('Valid email required'),
   body('password').isLength({ min: 6 }).withMessage('Password must be at least 6 characters'),
 ], validate, resetPassword);
 
 router.post(
   '/create-admin',
   [
-    body('email').isEmail().normalizeEmail().withMessage('Valid email required'),
+    body('email').customSanitizer(normalizeEmail).isEmail().withMessage('Valid email required'),
     body('password').isLength({ min: 6 }).withMessage('Password must be at least 6 characters'),
     body('name').optional().trim(),
     body('contact').optional().trim(),

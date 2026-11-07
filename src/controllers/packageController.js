@@ -14,7 +14,7 @@ export const list = async (req, res, next) => {
     }
 
     // Program scoping
-    let programId = req.query.programId || req.user?.program;
+    let programId = req.query.programId || req.query.program || req.user?.program?._id || req.user?.program || req.user?.academicDetails?.programId;
     if (!programId && !req.query.allPrograms) {
       const defProg = await Program.findOne({ isDefault: true, deleted: { $ne: true } }) || await Program.findOne({ code: 'MBBS', deleted: { $ne: true } });
       programId = defProg?._id;
