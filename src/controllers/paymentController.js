@@ -1,9 +1,11 @@
+import mongoose from 'mongoose';
 import { Payment } from '../models/Payment.js';
 import { PromoCode } from '../models/PromoCode.js';
 import { PromoCodePurchase } from '../models/PromoCodePurchase.js';
 import { UserPackage } from '../models/UserPackage.js';
 import { User } from '../models/User.js';
 import { Package } from '../models/Package.js';
+import { Program } from '../models/Program.js';
 import { Plan } from '../models/Plan.js';
 import { sendPaymentApproved, sendPaymentRejected, sendAccountVerified, sendPaymentReceived } from '../utils/email.js';
 import { getUserUniversityType, getPackageUniversityType } from '../utils/access.js';
@@ -219,6 +221,60 @@ export const list = async (req, res, next) => {
       filter.package = req.query.packageId;
     }
 
+    // Filter by program if specified
+    const programId = req.query.programId || req.query.program;
+    if (programId && programId !== 'all') {
+      let progDoc = null;
+      if (mongoose.Types.ObjectId.isValid(programId)) {
+        progDoc = await Program.findById(programId).select('_id code name').lean();
+      } else {
+        progDoc = await Program.findOne({
+          $or: [{ code: new RegExp(`^${escapeRegex(programId)}$`, 'i') }, { name: new RegExp(`^${escapeRegex(programId)}$`, 'i') }],
+          deleted: { $ne: true },
+        }).select('_id code name').lean();
+      }
+
+      const pId = progDoc?._id || (mongoose.Types.ObjectId.isValid(programId) ? programId : null);
+      const pName = progDoc?.code || progDoc?.name || programId;
+
+      const userConditions = [
+        ...(pId ? [{ program: pId }, { 'academicDetails.programId': pId }] : []),
+        ...(pName ? [{ 'academicDetails.programName': new RegExp(`^${escapeRegex(pName)}$`, 'i') }] : []),
+      ];
+
+      const [matchingProgUsers, matchingProgPackages] = await Promise.all([
+        User.find({
+          deleted: { $ne: true },
+          $or: userConditions.length ? userConditions : [{ _id: null }],
+        }).select('_id').lean(),
+        Package.find({
+          deleted: { $ne: true },
+          ...(pId ? { program: pId } : {}),
+        }).select('_id').lean(),
+      ]);
+
+      const progUserIds = matchingProgUsers.map((u) => u._id);
+      const progPackageIds = matchingProgPackages.map((p) => p._id);
+
+      const progFilterClause = {
+        $or: [
+          ...(progUserIds.length ? [{ user: { $in: progUserIds } }] : []),
+          ...(progPackageIds.length ? [{ package: { $in: progPackageIds } }] : []),
+        ],
+      };
+
+      if (!progUserIds.length && !progPackageIds.length) {
+        filter._id = { $in: [] }; // No payments match this program
+      } else {
+        if (filter.$or) {
+          filter.$and = (filter.$and || []).concat([{ $or: filter.$or }, progFilterClause]);
+          delete filter.$or;
+        } else {
+          Object.assign(filter, progFilterClause);
+        }
+      }
+    }
+
     // Server-side search across user name, user email, subscriptionId, and package name
     if (search) {
       const safeSearch = escapeRegex(search);
@@ -249,14 +305,23 @@ export const list = async (req, res, next) => {
 
     // Sorting
     let sort = { createdAt: -1 };
-    if (sortBy && ['createdAt', 'amount', 'status'].includes(sortBy)) {
+    if (sortBy === 'program') {
+      sort = { package: sortOrder, createdAt: -1 };
+    } else if (sortBy && ['createdAt', 'amount', 'status'].includes(sortBy)) {
       sort = { [sortBy]: sortOrder };
     }
 
     const [payments, total, totalRevenueAgg, pendingCount] = await Promise.all([
       Payment.find(filter)
-        .populate('user', 'name email contact college university')
-        .populate('package')
+        .populate({
+          path: 'user',
+          select: 'name email contact college university program academicDetails',
+          populate: { path: 'program', select: 'name code _id' }
+        })
+        .populate({
+          path: 'package',
+          populate: { path: 'program', select: 'name code _id' }
+        })
         .populate('promoCode', 'code discountType discountValue')
         .sort(sort)
         .skip(skip)

@@ -12,8 +12,10 @@ import { Module } from '../models/Module.js';
 import { Year } from '../models/Year.js';
 import { UserPackage } from '../models/UserPackage.js';
 import { Package } from '../models/Package.js';
+import { Program } from '../models/Program.js';
 import { Payment } from '../models/Payment.js';
 import { GeminiUsageLog } from '../models/GeminiUsageLog.js';
+import { escapeRegex } from '../utils/pagination.js';
 
 export const getKpiDashboard = async (req, res, next) => {
   try {
@@ -282,6 +284,9 @@ export const getStudentReports = async (req, res, next) => {
     const skip = (page - 1) * limit;
     const search = req.query.search || '';
     const year = req.query.year ? parseInt(req.query.year) : null;
+    const programId = req.query.programId || req.query.program;
+    const sortBy = req.query.sortBy || 'createdAt';
+    const sortOrder = String(req.query.sortOrder || '').toLowerCase() === 'asc' ? 1 : -1;
 
     // 1. Find all paid packages
     const paidPackages = await Package.find({ 
@@ -301,19 +306,62 @@ export const getStudentReports = async (req, res, next) => {
     };
 
     if (search) {
+      const safeSearch = escapeRegex(search);
       match.$or = [
-        { name: { $regex: search, $options: 'i' } },
-        { email: { $regex: search, $options: 'i' } }
+        { name: { $regex: safeSearch, $options: 'i' } },
+        { email: { $regex: safeSearch, $options: 'i' } }
       ];
     }
 
-    if (year) {
+    if (year && !isNaN(year)) {
       match['academicDetails.year'] = year;
     }
 
+    if (programId && programId !== 'all') {
+      let progDoc = null;
+      if (mongoose.Types.ObjectId.isValid(programId)) {
+        progDoc = await Program.findById(programId).select('_id code name').lean();
+      } else {
+        progDoc = await Program.findOne({
+          $or: [{ code: new RegExp(`^${escapeRegex(programId)}$`, 'i') }, { name: new RegExp(`^${escapeRegex(programId)}$`, 'i') }],
+          deleted: { $ne: true },
+        }).select('_id code name').lean();
+      }
+
+      const pId = progDoc?._id || (mongoose.Types.ObjectId.isValid(programId) ? programId : null);
+      const pName = progDoc?.code || progDoc?.name || programId;
+
+      const progConditions = [
+        ...(pId ? [{ program: pId }, { 'academicDetails.programId': pId }] : []),
+        ...(pName ? [{ 'academicDetails.programName': new RegExp(`^${escapeRegex(pName)}$`, 'i') }] : []),
+      ];
+
+      if (progConditions.length > 0) {
+        if (match.$or) {
+          match.$and = (match.$and || []).concat([{ $or: match.$or }, { $or: progConditions }]);
+          delete match.$or;
+        } else {
+          match.$or = progConditions;
+        }
+      }
+    }
+
+    let sort = { createdAt: -1 };
+    if (sortBy === 'program') {
+      sort = { program: sortOrder, 'academicDetails.programName': sortOrder, createdAt: -1 };
+    } else if (sortBy === 'name') {
+      sort = { name: sortOrder };
+    } else if (sortBy === 'streak') {
+      sort = { studyStreakDays: sortOrder };
+    } else if (sortBy === 'createdAt') {
+      sort = { createdAt: sortOrder };
+    }
+
     const users = await User.find(match)
-      .select('name email createdAt studyStreakDays academicDetails')
-      .sort({ createdAt: -1 })
+      .select('name email createdAt studyStreakDays academicDetails program')
+      .populate('program', 'name code _id')
+      .populate('academicDetails.programId', 'name code _id')
+      .sort(sort)
       .skip(skip)
       .limit(limit)
       .lean();
@@ -350,8 +398,11 @@ export const getStudentReports = async (req, res, next) => {
         }
       ]);
 
+      const resolvedProgram = user.program || (user.academicDetails?.programId ? { _id: user.academicDetails.programId, name: user.academicDetails.programName, code: user.academicDetails.programName } : null);
+
       return {
         ...user,
+        program: resolvedProgram,
         mcqCount,
         accuracy: mcqCount > 0 ? (correctCount / mcqCount * 100).toFixed(1) : 0,
         topicAttempts,
@@ -381,7 +432,11 @@ export const getStudentDetailedReport = async (req, res, next) => {
     const limit = parseInt(req.query.limit) || 20;
     const skip = (page - 1) * limit;
 
-    const user = await User.findById(studentId).select('name email academicDetails').lean();
+    const user = await User.findById(studentId)
+      .select('name email academicDetails program')
+      .populate('program', 'name code _id')
+      .populate('academicDetails.programId', 'name code _id')
+      .lean();
     if (!user) return res.status(404).json({ message: 'User not found' });
 
     // 1. MCQ Attempt History
