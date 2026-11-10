@@ -42,7 +42,7 @@ export const connectDB = async () => {
 
   // If in a closing/disconnecting state, wait for it to clean up first
   if (mongoose.connection.readyState === 3) {
-    await mongoose.disconnect().catch(() => {});
+    await mongoose.disconnect().catch(() => { });
   }
 
   cached.conn = null;
@@ -95,6 +95,7 @@ export const connectDB = async () => {
   cached.conn = await cached.promise;
   return cached.conn;
 };
+
 
 export const disconnectDB = async () => {
   try {
