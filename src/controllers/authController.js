@@ -471,6 +471,9 @@ export const verifyLogin2FA = async (req, res, next) => {
     // Save or update device information ONLY after successful OTP verification
     await upsertVerifiedDeviceRecord(user, deviceContext);
 
+    const minVerifiedMs = user.deviceTrustRevokedAt ? new Date(user.deviceTrustRevokedAt).getTime() + 1 : 0;
+    const verifiedAt = new Date(Math.max(Date.now(), minVerifiedMs));
+
     const [session, packages] = await Promise.all([
       Session.create({
         user: user._id,
@@ -481,8 +484,8 @@ export const verifyLogin2FA = async (req, res, next) => {
         deviceFingerprint: deviceContext.deviceFingerprint,
         deviceMeta: deviceContext.deviceMeta,
         deviceBound: deviceContext.shouldBindStrict,
-        verifiedAt: new Date(),
-        lastSeen: new Date(),
+        verifiedAt,
+        lastSeen: verifiedAt,
       }),
       UserPackage.find({ user: user._id, status: 'active' }).populate('package').lean(),
     ]);
@@ -552,7 +555,7 @@ export const refreshToken = async (req, res, next) => {
 
     let boundFingerprint = session.deviceBound ? session.deviceFingerprint : null;
     if (user.role === 'student' && !isReviewer) {
-      const deviceCheck = verifySessionDeviceMatch(req, session, decoded);
+      const deviceCheck = verifySessionDeviceMatch(req, session, decoded, user);
       if (!deviceCheck.valid) {
         return res.status(401).json({
           code: deviceCheck.code || 'DEVICE_MISMATCH',

@@ -26,7 +26,7 @@
     "test:custom-test": "node --test tests/customTestScoring.test.js",
     "test:image-document": "node --test tests/imageDocument.test.js",
     "test:email-normalization": "node --test tests/emailNormalization.test.js",
-    "test": "node --test tests/imageDocument.test.js tests/customTestScoring.test.js tests/refreshToken.test.js tests/freeTrialAccess.test.js tests/freeTrialCompleteModuleAccess.test.js tests/mcqAiParser.test.js tests/mobileOnlyResources.test.js tests/tableBasedMcq.test.js tests/accountDeletion.test.js tests/accountDeletionFlow.test.js tests/appVersionPolicy.test.js tests/emailService.test.js tests/r2Migration.test.js tests/emailNormalization.test.js tests/pagination.test.js tests/enrollmentProgramStats.test.js tests/deviceVerification.test.js"
+    "test": "node --test tests/imageDocument.test.js tests/customTestScoring.test.js tests/refreshToken.test.js tests/freeTrialAccess.test.js tests/freeTrialCompleteModuleAccess.test.js tests/mcqAiParser.test.js tests/mobileOnlyResources.test.js tests/tableBasedMcq.test.js tests/accountDeletion.test.js tests/accountDeletionFlow.test.js tests/appVersionPolicy.test.js tests/emailService.test.js tests/r2Migration.test.js tests/emailNormalization.test.js tests/pagination.test.js tests/enrollmentProgramStats.test.js tests/deviceVerification.test.js tests/revokeAllTrustedDevices.test.js"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1114.0",

@@ -46,6 +46,7 @@ const userSchema = new mongoose.Schema(
       verifiedAt: { type: Date, default: Date.now },
       lastUsedAt: { type: Date, default: Date.now }
     }],
+    deviceTrustRevokedAt: { type: Date, default: null },
   },
   { timestamps: true }
 );

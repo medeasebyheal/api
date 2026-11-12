@@ -199,9 +199,24 @@ export const extractDeviceContext = (req = {}) => {
 /**
  * Verifies whether an incoming request matches the device bound to an active Session.
  */
-export const verifySessionDeviceMatch = (req, session, decodedJwt = null) => {
+export const verifySessionDeviceMatch = (req, session, decodedJwt = null, user = null) => {
   if (!session) {
     return { valid: false, code: 'SESSION_INVALID', message: 'Session invalid' };
+  }
+
+  // Enforce global device trust revocation even if a prior session/token still exists
+  if (user?.deviceTrustRevokedAt) {
+    const sessionAuthTime = session.verifiedAt
+      ? new Date(session.verifiedAt).getTime()
+      : (session.createdAt ? new Date(session.createdAt).getTime() : 0);
+    const revokedAtTime = new Date(user.deviceTrustRevokedAt).getTime();
+    if (!sessionAuthTime || sessionAuthTime < revokedAtTime) {
+      return {
+        valid: false,
+        code: 'DEVICE_TRUST_REVOKED',
+        message: 'Device verification was revoked by an administrator. Please log in and verify your device again.',
+      };
+    }
   }
 
   const reqDevice = extractDeviceContext(req);
@@ -297,3 +312,4 @@ export const verifySessionDeviceMatch = (req, session, decodedJwt = null) => {
   // 3. Synthetic/legacy session with no recorded deviceId
   return { valid: true, reqDevice };
 };
+

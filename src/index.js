@@ -131,6 +131,8 @@ export const CORS_ALLOWED_HEADERS = [
   'x-app-version',
   'x-app-build',
   'x-request-start',
+  'Idempotency-Key',
+  'x-idempotency-key',
 ];
 
 export const CORS_ALLOWED_METHODS = [

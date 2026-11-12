@@ -40,7 +40,7 @@ export const auth = async (req, res, next) => {
     const isReviewer = Boolean(user.isReviewer === true || normalizeEmail(user.email) === reviewerEmail);
 
     if (user.role === 'student' && !isReviewer) {
-      const deviceCheck = verifySessionDeviceMatch(req, session, decoded);
+      const deviceCheck = verifySessionDeviceMatch(req, session, decoded, user);
       if (!deviceCheck.valid) {
         return res.status(401).json({
           code: deviceCheck.code || 'DEVICE_MISMATCH',
