@@ -123,6 +123,8 @@ export const CORS_ALLOWED_HEADERS = [
   'X-Requested-With',
   'x-device-id',
   'x-device-name',
+  'x-device-fingerprint',
+  'x-device-meta',
   'x-super-admin-secret',
   'x-client-platform',
   'x-app-platform',

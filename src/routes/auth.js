@@ -126,7 +126,11 @@ router.post(
   [
     body('email').customSanitizer(normalizeEmail).isEmail(),
     body('otp').notEmpty(),
-    body('deviceId').notEmpty(),
+    body('deviceId').custom((val, { req }) => {
+      const id = (val && String(val).trim()) || (req.headers?.['x-device-id'] && String(req.headers['x-device-id']).trim());
+      if (!id) throw new Error('deviceId is required');
+      return true;
+    }),
   ],
   validate,
   verifyLogin2FA

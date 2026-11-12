@@ -1,6 +1,9 @@
 import jwt from 'jsonwebtoken';
 import { User } from '../models/User.js';
 import { Session } from '../models/Session.js';
+import { getReviewerEmail } from '../utils/access.js';
+import { normalizeEmail } from '../utils/emailNormalizer.js';
+import { verifySessionDeviceMatch } from '../utils/device.js';
 
 export const auth = async (req, res, next) => {
   try {
@@ -30,7 +33,34 @@ export const auth = async (req, res, next) => {
     }
 
     if (!session || !session.valid || String(session.user) !== String(decoded.userId)) {
-      return res.status(401).json({ message: 'Session invalid' });
+      return res.status(401).json({ code: 'SESSION_INVALID', message: 'Session invalid' });
+    }
+
+    const reviewerEmail = getReviewerEmail();
+    const isReviewer = Boolean(user.isReviewer === true || normalizeEmail(user.email) === reviewerEmail);
+
+    if (user.role === 'student' && !isReviewer) {
+      const deviceCheck = verifySessionDeviceMatch(req, session, decoded);
+      if (!deviceCheck.valid) {
+        return res.status(401).json({
+          code: deviceCheck.code || 'DEVICE_MISMATCH',
+          message: deviceCheck.message || 'Device verification required. Please log in again on this device.',
+        });
+      }
+
+      if (deviceCheck.shouldBindFingerprint && deviceCheck.reqDevice?.deviceFingerprint) {
+        Session.updateOne(
+          { _id: session._id },
+          {
+            $set: {
+              deviceBound: true,
+              deviceFingerprint: deviceCheck.reqDevice.deviceFingerprint,
+              deviceMeta: deviceCheck.reqDevice.deviceMeta,
+              ...(deviceCheck.reqDevice.deviceName ? { deviceName: deviceCheck.reqDevice.deviceName } : {}),
+            },
+          }
+        ).catch(() => {});
+      }
     }
     // Throttle lastSeen writes to once per 5 minutes to reduce DB connection usage
     const LAST_SEEN_THROTTLE_MS = 5 * 60 * 1000;

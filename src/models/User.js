@@ -34,10 +34,16 @@ const userSchema = new mongoose.Schema(
     studyStreakLastDate: { type: Date, default: null },
     studyStreakGoal: { type: Number, default: 30 },
 
-    // Device tracking for 2FA
+    // Device verification history (for profile management — never skips 2FA on login)
     trustedDevices: [{
       deviceId: { type: String, required: true },
       name: { type: String },
+      fingerprint: { type: String },
+      platform: { type: String },
+      os: { type: String },
+      browser: { type: String },
+      modelName: { type: String },
+      verifiedAt: { type: Date, default: Date.now },
       lastUsedAt: { type: Date, default: Date.now }
     }],
   },
