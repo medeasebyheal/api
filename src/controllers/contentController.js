@@ -58,7 +58,8 @@ export const getPublicProgram = async (req, res, next) => {
 
 export const listYears = async (req, res, next) => {
   try {
-    let programId = req.query.programId || req.user?.program;
+    let programId = req.query.programId
+      || (req.user?.program?._id ?? req.user?.program);
     if (!programId && !req.query.all) {
       const def = await Program.findOne({ isDefault: true, deleted: { $ne: true } }) || await Program.findOne({ code: 'MBBS', deleted: { $ne: true } });
       programId = def?._id;
@@ -78,7 +79,8 @@ export const listYears = async (req, res, next) => {
 
 export const listYearsWithModules = async (req, res, next) => {
   try {
-    let programId = req.query.programId || req.user?.program;
+    let programId = req.query.programId
+      || (req.user?.program?._id ?? req.user?.program);
     if (!programId && !req.query.all) {
       const def = await Program.findOne({ isDefault: true, deleted: { $ne: true } }) || await Program.findOne({ code: 'MBBS', deleted: { $ne: true } });
       programId = def?._id;
@@ -129,7 +131,7 @@ export const listModules = async (req, res, next) => {
   try {
     const modules = await Module.find({ year: req.params.yearId })
       .sort({ createdAt: 1 })
-      .select('_id name description imageUrl mobileImageUrl year isProffBuster')
+      .select('_id name description imageUrl mobileImageUrl year isProffBuster universityType')
       .lean();
 
     const filteredModules = (
@@ -155,7 +157,7 @@ export const listModules = async (req, res, next) => {
 export const getModule = async (req, res, next) => {
   try {
     const mod = await Module.findById(req.params.moduleId)
-      .select('_id name description imageUrl mobileImageUrl year isProffBuster')
+      .select('_id name description imageUrl mobileImageUrl year isProffBuster universityType')
       .lean();
 
     if (!mod) return res.status(404).json({ message: 'Module not found' });
