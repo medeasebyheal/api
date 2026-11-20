@@ -21,3 +21,4 @@ const adminAuditLogSchema = new mongoose.Schema(
 adminAuditLogSchema.index({ action: 1, performedAt: -1 });
 
 export const AdminAuditLog = mongoose.model('AdminAuditLog', adminAuditLogSchema);
+
