@@ -6,8 +6,8 @@ const router = Router();
 
 router.use(auth);
 
-// Only superadmin can access the users listing
-router.get('/', requireRole('superadmin'), list);
+// Admins and superadmins can access the users listing
+router.get('/', requireRole('admin'), list);
 
 // Other user management actions remain admin-only (admins and superadmins)
 router.get('/:id', requireRole('admin'), getOne);

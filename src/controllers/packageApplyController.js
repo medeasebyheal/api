@@ -2,6 +2,7 @@ import { Package } from '../models/Package.js';
 import { UserPackage } from '../models/UserPackage.js';
 import { User } from '../models/User.js';
 import { getUserUniversityType, getPackageUniversityType } from '../utils/access.js';
+import { isFreeTrialPackage } from '../config/freeTrial.js';
 
 function isHalfPackage(pkg) {
   return pkg.type === 'year_half_part1' || pkg.type === 'year_half_part2';
@@ -60,6 +61,7 @@ export const apply = async (req, res, next) => {
 
       for (const ex of existingPackages) {
         if (!ex?.package) continue;
+        if (isFreeTrialPackage(ex.package)) continue;
         const existingType = ex.package.type;
         const existingYear = ex.package.year;
 

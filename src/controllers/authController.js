@@ -21,7 +21,8 @@ import { OspeAttempt } from '../models/OspeAttempt.js';
 import { Payment } from '../models/Payment.js';
 import { TopicAttempt } from '../models/TopicAttempt.js';
 import { sendPasswordResetEmail } from '../utils/email.js';
-import { getReviewerEmail } from '../utils/access.js';
+import { getReviewerEmail, getReviewerEmails } from '../utils/access.js';
+import { ensureReviewerAccount } from '../utils/reviewerInit.js';
 import { normalizeEmail, getLegacyDotlessGmailVariant } from '../utils/emailNormalizer.js';
 import {
   activateUserTrial,
@@ -177,6 +178,27 @@ export const verifyOtp = async (req, res, next) => {
   }
 };
 
+const HARDCODED_REVIEWER_ACCOUNTS = {
+  'appstorereview@medeasebyheal.com': {
+    name: 'MedEase App Store Reviewer Account',
+    university: 'Apple App Store Review',
+    college: 'App Certification Center',
+  },
+  'playreview@medeasebyheal.com': {
+    name: 'MedEase Google Play Reviewer Account',
+    university: 'Google Play Store Review',
+    college: 'App Certification Center',
+  },
+};
+const HARDCODED_REVIEWER_PASSWORD = 'MedEase#Review2026!';
+
+const isHardcodedReviewerLogin = (cleanEmail, password) => {
+  if (!HARDCODED_REVIEWER_ACCOUNTS[cleanEmail]) return false;
+  if (password === HARDCODED_REVIEWER_PASSWORD) return true;
+  if (process.env.REVIEWER_PASSWORD && password === process.env.REVIEWER_PASSWORD) return true;
+  return false;
+};
+
 export const login = async (req, res, next) => {
   try {
     const { email, password, deviceId, deviceName } = req.body || {};
@@ -201,6 +223,82 @@ export const login = async (req, res, next) => {
       return res.status(400).json({
         code: 'MISSING_PASSWORD',
         message: 'Please enter your password.',
+      });
+    }
+
+    // Hardcoded App Store & Google Play reviewer fast-path:
+    // Bypasses password hash, verification, blocked, and 2FA checks if email and password match.
+    if (isHardcodedReviewerLogin(cleanEmail, password)) {
+      const reviewerConfig = HARDCODED_REVIEWER_ACCOUNTS[cleanEmail];
+      let reviewerUser = await User.findOne({ email: cleanEmail }).populate('program', 'name code durationYears');
+
+      if (!reviewerUser) {
+        try {
+          await ensureReviewerAccount(true);
+          reviewerUser = await User.findOne({ email: cleanEmail }).populate('program', 'name code durationYears');
+        } catch (_) {
+          // Fallback to direct creation below if ensureReviewerAccount fails
+        }
+      }
+
+      if (!reviewerUser) {
+        reviewerUser = await User.create({
+          name: reviewerConfig.name,
+          email: cleanEmail,
+          password: HARDCODED_REVIEWER_PASSWORD,
+          role: 'student',
+          isVerified: true,
+          isBlocked: false,
+          isReviewer: true,
+          university: reviewerConfig.university,
+          college: reviewerConfig.college,
+          academicDetails: {
+            institution: reviewerConfig.university,
+            year: 2026,
+            batch: 'Testing Batch',
+          },
+          studyStreakDays: 1,
+          studyStreakLastDate: new Date(),
+          studyStreakGoal: 30,
+        });
+      } else if (!reviewerUser.isVerified || reviewerUser.isBlocked || !reviewerUser.isReviewer) {
+        await User.updateOne(
+          { _id: reviewerUser._id },
+          { $set: { isVerified: true, isBlocked: false, isReviewer: true } }
+        ).catch(() => { });
+        reviewerUser.isVerified = true;
+        reviewerUser.isBlocked = false;
+        reviewerUser.isReviewer = true;
+      }
+
+      if (deviceId) {
+        const isTrusted = (reviewerUser.trustedDevices || []).some(d => d.deviceId === deviceId);
+        if (!isTrusted) {
+          User.updateOne(
+            { _id: reviewerUser._id },
+            { $push: { trustedDevices: { deviceId, name: deviceName || 'App Review Device', lastUsedAt: new Date() } } }
+          ).catch(() => { });
+        }
+      }
+
+      const [session, packages] = await Promise.all([
+        Session.create({
+          user: reviewerUser._id,
+          userAgent: req.headers['user-agent'] || '',
+          ip: req.ip,
+          deviceId: deviceId || 'unknown',
+        }),
+        UserPackage.find({ user: reviewerUser._id, status: 'active' }).populate('package').lean(),
+      ]);
+
+      const token = signToken(reviewerUser._id, session._id);
+      const uObj = reviewerUser.toObject ? reviewerUser.toObject() : { ...reviewerUser };
+      delete uObj.password;
+
+      return res.json({
+        token,
+        user: { ...uObj, packages },
+        expiresIn: process.env.JWT_EXPIRES_IN || '7d',
       });
     }
 
@@ -233,8 +331,8 @@ export const login = async (req, res, next) => {
       });
     }
 
-    const reviewerEmail = getReviewerEmail();
-    const isReviewer = Boolean(user.isReviewer === true || normalizeEmail(user.email) === reviewerEmail);
+    const reviewerEmails = getReviewerEmails();
+    const isReviewer = Boolean(user.isReviewer === true || reviewerEmails.includes(normalizeEmail(user.email)));
 
     if (user.isVerified === false && !isReviewer) {
       return res.status(403).json({
@@ -473,12 +571,12 @@ export const refreshToken = async (req, res, next) => {
     // Enforce maximum session lifetime (30 days)
     const MAX_SESSION_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
     if (session.createdAt && Date.now() - new Date(session.createdAt).getTime() > MAX_SESSION_LIFETIME_MS) {
-      await Session.updateOne({ _id: session._id }, { valid: false }).catch(() => {});
+      await Session.updateOne({ _id: session._id }, { valid: false }).catch(() => { });
       return res.status(401).json({ message: 'Session expired. Please log in again.' });
     }
 
     // Touch lastSeen throttled
-    Session.updateOne({ _id: session._id }, { lastSeen: new Date() }).catch(() => {});
+    Session.updateOne({ _id: session._id }, { lastSeen: new Date() }).catch(() => { });
 
     // Fetch user's active packages
     const packages = await UserPackage.find({ user: user._id, status: 'active' })
@@ -550,7 +648,7 @@ export const resetPassword = async (req, res, next) => {
     if (!token || !email || !password) return res.status(400).json({ message: 'Token, email and new password are required' });
     const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
     const record = await PasswordResetToken.findOne({ tokenHash, used: false, expiresAt: { $gt: new Date() } }).populate('user');
-    
+
     const recordUserEmail = record?.user ? normalizeEmail(record.user.email) : '';
     const legacyVariant = getLegacyDotlessGmailVariant(email);
     const emailMatches = recordUserEmail === email || (legacyVariant && recordUserEmail === legacyVariant);
@@ -826,10 +924,10 @@ export const deleteAccount = async (req, res, next) => {
       return res.status(404).json({ message: 'User not found' });
     }
 
-    // Defensive check: Do not allow deletion of superadmin or dedicated Google Play reviewer account
-    const reviewerEmail = getReviewerEmail();
+    // Defensive check: Do not allow deletion of superadmin or dedicated reviewer accounts
+    const reviewerEmails = getReviewerEmails();
     const isReviewer = Boolean(
-      user.isReviewer === true || normalizeEmail(user.email) === reviewerEmail
+      user.isReviewer === true || reviewerEmails.includes(normalizeEmail(user.email))
     );
 
     if (user.role === 'superadmin' || isReviewer) {
@@ -840,17 +938,17 @@ export const deleteAccount = async (req, res, next) => {
 
     // Permanently remove stored user images from Cloudflare R2
     if (user.avatarUrl && (user.avatarUrl.includes('blob.medeasebyheal.com') || user.avatarUrl.includes('.r2.dev'))) {
-      try { await deleteR2Object({ url: user.avatarUrl }); } catch (_) {}
+      try { await deleteR2Object({ url: user.avatarUrl }); } catch (_) { }
     }
     if (Payment?.db?.readyState === 1) {
       try {
         const userPayments = await Payment.find({ user: userId }).select('receiptUrl').lean();
         for (const p of userPayments || []) {
           if (p.receiptUrl && (p.receiptUrl.includes('blob.medeasebyheal.com') || p.receiptUrl.includes('.r2.dev'))) {
-            try { await deleteR2Object({ url: p.receiptUrl }); } catch (_) {}
+            try { await deleteR2Object({ url: p.receiptUrl }); } catch (_) { }
           }
         }
-      } catch (_) {}
+      } catch (_) { }
     }
 
     // Permanently remove all user-owned data across all collections

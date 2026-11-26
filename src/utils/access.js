@@ -18,23 +18,31 @@ export const isDev = () => Boolean(
 
 export const getReviewerEmail = () => normalizeEmail(process.env.REVIEWER_EMAIL || 'playreview@medeasebyheal.com');
 
+export const getReviewerEmails = () => {
+  const emails = [
+    getReviewerEmail(),
+    normalizeEmail(process.env.APP_REVIEWER_EMAIL || 'appstorereview@medeasebyheal.com'),
+  ].filter(Boolean);
+  return Array.from(new Set(emails));
+};
+
 export async function isReviewerUser(userOrId) {
   if (!userOrId) return false;
-  const reviewerEmail = getReviewerEmail();
+  const reviewerEmails = getReviewerEmails();
 
   if (typeof userOrId === 'object') {
     const email = normalizeEmail(userOrId.email);
-    if (email === reviewerEmail || userOrId.isReviewer === true) return true;
-    if (userOrId.isReviewer === false && email && email !== reviewerEmail) return false;
+    if (reviewerEmails.includes(email) || userOrId.isReviewer === true) return true;
+    if (userOrId.isReviewer === false && email && !reviewerEmails.includes(email)) return false;
     if (userOrId._id && !email && userOrId.isReviewer === undefined) {
       const user = await User.findById(userOrId._id).select('email isReviewer').lean().catch(() => null);
-      return Boolean(user && (normalizeEmail(user.email) === reviewerEmail || user.isReviewer === true));
+      return Boolean(user && (reviewerEmails.includes(normalizeEmail(user.email)) || user.isReviewer === true));
     }
     return false;
   }
 
   const user = await User.findById(userOrId).select('email isReviewer').lean().catch(() => null);
-  return Boolean(user && (normalizeEmail(user.email) === reviewerEmail || user.isReviewer === true));
+  return Boolean(user && (reviewerEmails.includes(normalizeEmail(user.email)) || user.isReviewer === true));
 }
 
 /**
@@ -44,21 +52,7 @@ export function getUserUniversityType(user, academicDetailsParam = null) {
   if (!user) return 'Other';
   const details = academicDetailsParam || user.academicDetails || {};
 
-  // 1. Check active user packages first if populated on user (e.g. user.packages)
-  if (Array.isArray(user.packages) && user.packages.length > 0) {
-    const now = Date.now();
-    for (const up of user.packages) {
-      if (!up || up.status !== 'active') continue;
-      if (up.expiresAt && new Date(up.expiresAt).getTime() <= now) continue;
-      const pkg = up.package;
-      if (!pkg) continue;
-      const pkgUniv = getPackageUniversityType(pkg);
-      if (pkgUniv === 'DOW/KMU') return 'DOW/KMU';
-      if (pkgUniv === 'Other') return 'Other';
-    }
-  }
-
-  // 2. Academic institution (from checkout / academicDetails / user.university)
+  // 1. Academic institution (from checkout / academicDetails / user.university)
   const institution = (details.institution || user.university || '').trim().toUpperCase();
   if (
     institution === 'DUHS/KMU/LUMHS/ZU' ||
@@ -70,10 +64,27 @@ export function getUserUniversityType(user, academicDetailsParam = null) {
     return 'Other';
   }
 
-  // 3. College name (from user.college or details.college)
+  // 2. College name (from user.college or details.college)
   const college = (user.college || details.college || '').trim().toUpperCase();
   if (['DOW', 'KMU', 'DMC', 'KMDC', 'KHYBER'].some((c) => college.includes(c))) {
     return 'DOW/KMU';
+  }
+  if (college.includes('JSMU') || college.includes('SMC')) {
+    return 'Other';
+  }
+
+  // 3. Check active, non-expired, PAID packages (never let free trials override)
+  if (Array.isArray(user.packages) && user.packages.length > 0) {
+    const now = Date.now();
+    for (const up of user.packages) {
+      if (!up || up.status !== 'active') continue;
+      if (up.expiresAt && new Date(up.expiresAt).getTime() <= now) continue;
+      const pkg = up.package;
+      if (!pkg || isFreeTrialPackage(pkg)) continue;
+      const pkgUniv = getPackageUniversityType(pkg);
+      if (pkgUniv === 'DOW/KMU') return 'DOW/KMU';
+      if (pkgUniv === 'Other') return 'Other';
+    }
   }
 
   return 'Other';
@@ -278,6 +289,7 @@ export async function canAccessModule(userId, moduleId, moduleDocParam = null) {
   if (isDev()) return { allowed: true };
   if (await isReviewerUser(userId)) return { allowed: true };
 
+  const targetUserId = (userId?._id || userId)?.toString();
   const modIdStr = (moduleId?._id || moduleId)?.toString();
   if (!modIdStr) return { allowed: false, reason: 'Module not found' };
 
@@ -302,22 +314,31 @@ export async function canAccessModule(userId, moduleId, moduleDocParam = null) {
   const moduleYearNum = await getModuleYearNumber(mod);
 
   // Check plan access
-  const byPlan = await canAccessModuleByPlan(userId, modIdStr);
+  const byPlan = await canAccessModuleByPlan(targetUserId, modIdStr);
   if (byPlan) return { allowed: true };
 
   const now = new Date();
-  const userPackages = await UserPackage.find({
-    user: userId,
-    status: 'active',
-    $or: [{ expiresAt: { $gt: now } }, { expiresAt: { $exists: false } }, { expiresAt: null }],
-  })
-    .populate('package')
-    .lean()
-    .catch(() => []);
+  let userPackages;
+  if (typeof userId === 'object' && Array.isArray(userId.packages)) {
+    userPackages = userId.packages;
+  } else {
+    userPackages = await UserPackage.find({
+      user: targetUserId,
+      status: 'active',
+      $or: [{ expiresAt: { $gt: now } }, { expiresAt: { $exists: false } }, { expiresAt: null }],
+    })
+      .populate('package')
+      .lean()
+      .catch(() => []);
+  }
 
   for (const up of userPackages) {
-    const pkg = up.package;
+    let pkg = up.package;
     if (!pkg) continue;
+    if (typeof pkg === 'string' || pkg instanceof mongoose.Types.ObjectId) {
+      pkg = await Package.findById(pkg).lean().catch(() => null);
+      if (!pkg) continue;
+    }
 
     const isTrialPkg = isFreeTrialPackage(pkg);
     const hasModuleInPkg = Array.isArray(pkg.moduleIds) && pkg.moduleIds.some((m) => (m?._id || m)?.toString() === modIdStr);
@@ -332,6 +353,16 @@ export async function canAccessModule(userId, moduleId, moduleDocParam = null) {
       }
 
       // Free trial packages never grant access to unassigned or non-trial modules
+      continue;
+    }
+
+    // If this module is explicitly assigned to the student's active paid package, allow access
+    if (hasModuleInPkg) return { allowed: true };
+
+    // Prevent cross-program access for unassigned modules
+    const pkgProgStr = (pkg.program?._id || pkg.program)?.toString();
+    const modProgStr = (mod.program?._id || mod.program)?.toString();
+    if (pkgProgStr && modProgStr && pkgProgStr !== modProgStr) {
       continue;
     }
 
@@ -365,9 +396,6 @@ export async function canAccessModule(userId, moduleId, moduleDocParam = null) {
       ptype === 'dow_kmu_full_year' ||
       ptype === 'year_full-free' ||
       ptype === 'dow_kmu_full_year-free';
-
-    // If this module is explicitly assigned to the student's active package, allow access
-    if (hasModuleInPkg) return { allowed: true };
 
     const effectiveIsProffBuster = isProffBuster || (isMasterProffPkg && hasModuleInPkg);
 

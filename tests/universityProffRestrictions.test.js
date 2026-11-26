@@ -333,6 +333,44 @@ describe('University-Specific Proff Package Restrictions & Entitlements', () => 
 
       await UserPackage.deleteOne({ _id: up._id });
     });
+
+    it('grants access to explicitly assigned module in active paid package even if module universityType differs (e.g. BDS)', async () => {
+      const bdsModuleId = new mongoose.Types.ObjectId('65f333333333333333333303');
+      const bdsPkgId = new mongoose.Types.ObjectId('65f222222222222222222205');
+
+      await Module.create({
+        _id: bdsModuleId,
+        name: 'ANATOMY BDS',
+        universityType: 'Other',
+        isProffBuster: false,
+        year: new mongoose.Types.ObjectId('65f444444444444444444401'),
+      });
+
+      await Package.create({
+        _id: bdsPkgId,
+        name: 'MS-1 Full Year BDS (DOW KMU)',
+        type: 'year_full',
+        universityType: 'DOW/KMU',
+        year: 1,
+        price: 3500,
+        moduleIds: [bdsModuleId],
+      });
+
+      const up = await UserPackage.create({
+        user: dowUserId,
+        package: bdsPkgId,
+        status: 'active',
+        approvedAt: new Date(),
+        expiresAt: new Date(Date.now() + 86400000),
+      });
+
+      const access = await canAccessModule(dowUserId, bdsModuleId);
+      assert.equal(access.allowed, true);
+
+      await UserPackage.deleteOne({ _id: up._id });
+      await Package.deleteOne({ _id: bdsPkgId });
+      await Module.deleteOne({ _id: bdsModuleId });
+    });
   });
 
   describe('Backend Purchase Application & Direct API Enforcement', () => {

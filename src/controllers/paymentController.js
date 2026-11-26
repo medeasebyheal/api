@@ -7,6 +7,7 @@ import { Package } from '../models/Package.js';
 import { Plan } from '../models/Plan.js';
 import { sendPaymentApproved, sendPaymentRejected, sendAccountVerified, sendPaymentReceived } from '../utils/email.js';
 import { getUserUniversityType, getPackageUniversityType } from '../utils/access.js';
+import { isFreeTrialPackage } from '../config/freeTrial.js';
 import { parsePaginationParams, buildPaginationResponse, escapeRegex } from '../utils/pagination.js';
 
 export const create = async (req, res, next) => {
@@ -72,6 +73,7 @@ export const create = async (req, res, next) => {
 
       for (const ex of existingPackages) {
         if (!ex?.package) continue;
+        if (isFreeTrialPackage(ex.package)) continue;
 
         const existingType = ex.package.type;
         const existingYear = ex.package.year;
