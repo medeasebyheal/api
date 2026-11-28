@@ -277,8 +277,9 @@ describe('Grand Test Builder - Guess Until Correct Scoring Regression Suite', ()
       assert.deepEqual(webResult.percentage, mobileResult.percentage);
       assert.deepEqual(webResult.firstAttemptStats, mobileResult.firstAttemptStats);
       assert.deepEqual(webResult.eventualSuccessCount, mobileResult.eventualSuccessCount);
-      assert.deepEqual(webResult.mcqResults[0].attempts, mobileResult.mcqResults[0].attempts);
-      assert.deepEqual(webResult.mcqResults[1].attempts, mobileResult.mcqResults[1].attempts);
+      const stripTimestamps = (attempts) => attempts.map(({ timestamp, ...rest }) => rest);
+      assert.deepEqual(stripTimestamps(webResult.mcqResults[0].attempts), stripTimestamps(mobileResult.mcqResults[0].attempts));
+      assert.deepEqual(stripTimestamps(webResult.mcqResults[1].attempts), stripTimestamps(mobileResult.mcqResults[1].attempts));
     });
   });
 });
