@@ -1,7 +1,7 @@
 import jwt from 'jsonwebtoken';
 import { User } from '../models/User.js';
 import { Session } from '../models/Session.js';
-import { getReviewerEmail } from '../utils/access.js';
+import { getReviewerEmails } from '../utils/access.js';
 import { normalizeEmail } from '../utils/emailNormalizer.js';
 import { verifySessionDeviceMatch } from '../utils/device.js';
 
@@ -36,8 +36,8 @@ export const auth = async (req, res, next) => {
       return res.status(401).json({ code: 'SESSION_INVALID', message: 'Session invalid' });
     }
 
-    const reviewerEmail = getReviewerEmail();
-    const isReviewer = Boolean(user.isReviewer === true || normalizeEmail(user.email) === reviewerEmail);
+    const reviewerEmails = getReviewerEmails();
+    const isReviewer = Boolean(user.isReviewer === true || reviewerEmails.includes(normalizeEmail(user.email)));
 
     if (user.role === 'student' && !isReviewer) {
       const deviceCheck = verifySessionDeviceMatch(req, session, decoded, user);

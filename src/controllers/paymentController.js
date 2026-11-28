@@ -521,8 +521,15 @@ export const verify = async (req, res, next) => {
     }
 
     const updated = await Payment.findById(payment._id)
-      .populate('user', 'name email')
-      .populate('package')
+      .populate({
+        path: 'user',
+        select: 'name email program academicDetails',
+        populate: { path: 'program', select: 'name code' },
+      })
+      .populate({
+        path: 'package',
+        populate: { path: 'program', select: 'name code' },
+      })
       .populate('promoCode');
 
     res.json(updated);
@@ -576,8 +583,15 @@ export const refund = async (req, res, next) => {
     }
 
     const updated = await Payment.findById(payment._id)
-      .populate('user', 'name email')
-      .populate('package')
+      .populate({
+        path: 'user',
+        select: 'name email program academicDetails',
+        populate: { path: 'program', select: 'name code' },
+      })
+      .populate({
+        path: 'package',
+        populate: { path: 'program', select: 'name code' },
+      })
       .populate('promoCode');
 
     res.json({ message: 'Payment refunded successfully', payment: updated });
