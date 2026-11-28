@@ -515,38 +515,236 @@ export async function sendEmail({ to, subject, text, html, idempotencyKey }) {
   }
 
   const executeSend = async () => {
-    // Send via Gmail SMTP (primary and only provider)
+    const brevoKey = process.env.BREVO_API_KEY;
+    const isBrevoConfigured = Boolean(brevoKey);
+    const isBrevoInvalid = isBrevoKeyKnownInvalid(brevoKey);
+
+    // 1. Primary Transport: Brevo HTTP API
+    if (isBrevoConfigured && !isBrevoInvalid) {
+      try {
+        const brevoResult = await sendWithBrevo({ to, subject, text, html, idempotencyKey });
+
+        if (brevoResult.success) {
+          console.log(`[EMAIL SUCCESS via Brevo API] Sent to ${recipientSummary} (Message ID: ${brevoResult.messageId})`);
+          return {
+            sent: true,
+            messageId: brevoResult.messageId,
+            provider: 'brevo',
+            primaryProvider: 'brevo',
+            fallbackTriggered: false,
+            failureCategory: null,
+          };
+        }
+
+        const category = brevoResult.category || 'provider_error';
+        const isEligible = brevoResult.isFallbackEligible;
+
+        if (category === 'authentication_error') {
+          markBrevoKeyInvalid(brevoKey);
+          console.error(`[EMAIL CONFIG ERROR] Brevo API authentication failed (${brevoResult.error}). Brevo key marked invalid. Applying fallback policy to Resend.`);
+        }
+
+        // Automatic fallback to Resend for eligible failures (quota, rate limit, outage, auth)
+        if (isEligible) {
+          console.warn(`[EMAIL FALLBACK] Primary provider Brevo delivery failed (${category}: ${brevoResult.error}). Attempting automatic fallback to Resend for recipient: ${recipientSummary}`);
+
+          if (process.env.RESEND_API_KEY) {
+            try {
+              const resendResult = await sendWithResend({ to, subject, text, html, idempotencyKey });
+
+              if (resendResult.success) {
+                console.log(`[EMAIL SUCCESS via Resend API (Fallback)] Sent to ${recipientSummary} (Message ID: ${resendResult.messageId})`);
+                return {
+                  sent: true,
+                  messageId: resendResult.messageId,
+                  provider: 'resend',
+                  primaryProvider: 'brevo',
+                  fallbackTriggered: true,
+                  failureCategory: category,
+                };
+              }
+
+              console.error(`[EMAIL ERROR via Resend API (Fallback)] Failed to send email to ${recipientSummary}: ${resendResult.error}`);
+              console.error(`[EMAIL DELIVERY FAILED] Both Brevo and Resend providers failed for recipient: ${recipientSummary}`);
+              return {
+                sent: false,
+                error: `Brevo primary failed (${brevoResult.error}); Resend fallback failed: ${resendResult.error}`,
+                provider: 'resend',
+                primaryProvider: 'brevo',
+                fallbackTriggered: true,
+                failureCategory: category,
+              };
+            } catch (resendErr) {
+              console.error(`[EMAIL ERROR via Resend API (Fallback)] Exception while sending email to ${recipientSummary}: ${resendErr.message}`);
+              return {
+                sent: false,
+                error: `Brevo primary failed (${brevoResult.error}); Resend fallback error: ${resendErr.message}`,
+                provider: 'resend',
+                primaryProvider: 'brevo',
+                fallbackTriggered: true,
+                failureCategory: category,
+              };
+            }
+          } else {
+            console.error(`[EMAIL ERROR] Brevo delivery failed (${category}: ${brevoResult.error}), but Resend fallback is not configured (missing RESEND_API_KEY).`);
+            return {
+              sent: false,
+              error: `Brevo delivery failed (${brevoResult.error}); Resend fallback unavailable (RESEND_API_KEY not configured)`,
+              provider: 'brevo',
+              primaryProvider: 'brevo',
+              fallbackTriggered: false,
+              failureCategory: category,
+            };
+          }
+        }
+
+        // Ineligible Brevo error (e.g. 400 Bad Request with client validation error)
+        console.error(`[EMAIL ERROR via Brevo API] Failed to send email to ${recipientSummary}: ${brevoResult.error} (Fallback not triggered: ${category})`);
+        return {
+          sent: false,
+          error: brevoResult.error,
+          provider: 'brevo',
+          primaryProvider: 'brevo',
+          fallbackTriggered: false,
+          failureCategory: category,
+        };
+      } catch (brevoErr) {
+        // Network timeout / connection reset / abort exception
+        const isTimeout = brevoErr.name === 'TimeoutError' || brevoErr.name === 'AbortError' || /timeout|aborted/i.test(brevoErr.message);
+        if (isTimeout) {
+          // Ambiguous network timeout: Brevo may have accepted and processed the message
+          // Suppress fallback to prevent sending duplicate emails to the recipient
+          console.error(`[EMAIL TIMEOUT via Brevo API] Ambiguous timeout while contacting Brevo for ${recipientSummary}: ${brevoErr.message}. Fallback suppressed to prevent duplicate delivery.`);
+          return {
+            sent: false,
+            error: `Brevo network timeout: ${brevoErr.message} (fallback suppressed to prevent duplicate delivery)`,
+            provider: 'brevo',
+            primaryProvider: 'brevo',
+            fallbackTriggered: false,
+            failureCategory: 'ambiguous_timeout',
+          };
+        }
+
+        // Non-timeout network error (e.g. DNS failure, connection refused - provider outage)
+        console.warn(`[EMAIL FALLBACK] Brevo connection error (${brevoErr.message}). Attempting automatic fallback to Resend for recipient: ${recipientSummary}`);
+        if (process.env.RESEND_API_KEY) {
+          try {
+            const resendResult = await sendWithResend({ to, subject, text, html, idempotencyKey });
+            if (resendResult.success) {
+              console.log(`[EMAIL SUCCESS via Resend API (Fallback)] Sent to ${recipientSummary} (Message ID: ${resendResult.messageId})`);
+              return {
+                sent: true,
+                messageId: resendResult.messageId,
+                provider: 'resend',
+                primaryProvider: 'brevo',
+                fallbackTriggered: true,
+                failureCategory: 'provider_outage',
+              };
+            }
+            return {
+              sent: false,
+              error: `Brevo connection failed (${brevoErr.message}); Resend fallback failed: ${resendResult.error}`,
+              provider: 'resend',
+              primaryProvider: 'brevo',
+              fallbackTriggered: true,
+              failureCategory: 'provider_outage',
+            };
+          } catch (resendErr) {
+            return {
+              sent: false,
+              error: `Brevo connection failed (${brevoErr.message}); Resend fallback error: ${resendErr.message}`,
+              provider: 'resend',
+              primaryProvider: 'brevo',
+              fallbackTriggered: true,
+              failureCategory: 'provider_outage',
+            };
+          }
+        }
+        return {
+          sent: false,
+          error: `Brevo connection error: ${brevoErr.message}`,
+          provider: 'brevo',
+          primaryProvider: 'brevo',
+          fallbackTriggered: false,
+          failureCategory: 'provider_outage',
+        };
+      }
+    }
+
+    // 2. Fallback if Brevo is not configured or known invalid
+    if (!isBrevoConfigured || isBrevoInvalid) {
+      const diagReason = !isBrevoConfigured
+        ? 'BREVO_API_KEY not configured in environment'
+        : 'Brevo credentials marked invalid (cooldown active)';
+      console.warn(`[EMAIL CONFIG ERROR] ${diagReason}. Attempting delivery with fallback provider (Resend).`);
+
+      if (process.env.RESEND_API_KEY) {
+        try {
+          const resendResult = await sendWithResend({ to, subject, text, html, idempotencyKey });
+          if (resendResult.success) {
+            console.log(`[EMAIL SUCCESS via Resend API (Fallback)] Sent to ${recipientSummary} (Message ID: ${resendResult.messageId})`);
+            return {
+              sent: true,
+              messageId: resendResult.messageId,
+              provider: 'resend',
+              primaryProvider: 'brevo',
+              fallbackTriggered: true,
+              failureCategory: 'configuration_error',
+            };
+          }
+          console.error(`[EMAIL ERROR via Resend API] Failed to send email to ${recipientSummary}: ${resendResult.error}`);
+          return {
+            sent: false,
+            error: `${diagReason}; Resend failed: ${resendResult.error}`,
+            provider: 'resend',
+            primaryProvider: 'brevo',
+            fallbackTriggered: true,
+            failureCategory: 'configuration_error',
+          };
+        } catch (resendErr) {
+          console.error(`[EMAIL ERROR via Resend API] Exception sending email to ${recipientSummary}: ${resendErr.message}`);
+          return {
+            sent: false,
+            error: `${diagReason}; Resend error: ${resendErr.message}`,
+            provider: 'resend',
+            primaryProvider: 'brevo',
+            fallbackTriggered: true,
+            failureCategory: 'configuration_error',
+          };
+        }
+      }
+    }
+
+    // 3. Fallback to Nodemailer SMTP (smtp.gmail.com or custom SMTP host)
     try {
       const smtpResult = await sendWithSmtp({ to, subject, text, html });
       if (smtpResult.success) {
-        console.log(`[EMAIL SUCCESS via Gmail SMTP] Sent to ${recipientSummary} (Message ID: ${smtpResult.messageId})`);
+        console.log(`[EMAIL SUCCESS via SMTP] Sent to ${recipientSummary} (Message ID: ${smtpResult.messageId})`);
         return {
           sent: true,
           messageId: smtpResult.messageId,
           provider: 'smtp',
-          primaryProvider: 'smtp',
-          fallbackTriggered: false,
-          failureCategory: null,
+          primaryProvider: 'brevo',
+          fallbackTriggered: true,
+          failureCategory: 'configuration_error',
         };
       }
-      console.error(`[EMAIL DELIVERY FAILED] Gmail SMTP failed for recipient: ${recipientSummary} — ${smtpResult.error}`);
       return {
         sent: false,
-        error: smtpResult.error,
-        provider: 'smtp',
-        primaryProvider: 'smtp',
+        error: `No email providers configured or all failed: ${smtpResult.error}`,
+        provider: 'none',
+        primaryProvider: 'brevo',
         fallbackTriggered: false,
-        failureCategory: 'smtp_error',
+        failureCategory: 'configuration_error',
       };
     } catch (err) {
-      console.error(`[EMAIL DELIVERY FAILED] Gmail SMTP exception for recipient: ${recipientSummary} — ${err.message}`);
       return {
         sent: false,
-        error: err.message,
-        provider: 'smtp',
-        primaryProvider: 'smtp',
+        error: `All email providers failed: ${err.message}`,
+        provider: 'none',
+        primaryProvider: 'brevo',
         fallbackTriggered: false,
-        failureCategory: 'smtp_error',
+        failureCategory: 'configuration_error',
       };
     }
   };
