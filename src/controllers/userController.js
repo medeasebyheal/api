@@ -1,4 +1,6 @@
+import mongoose from 'mongoose';
 import { User } from '../models/User.js';
+import { Program } from '../models/Program.js';
 import { UserPackage } from '../models/UserPackage.js';
 import { Session } from '../models/Session.js';
 import { parsePaginationParams, buildPaginationResponse, escapeRegex } from '../utils/pagination.js';
@@ -6,7 +8,7 @@ import { parsePaginationParams, buildPaginationResponse, escapeRegex } from '../
 export const list = async (req, res, next) => {
   try {
     const { page, limit, skip, search, sortBy, sortOrder } = parsePaginationParams(req.query, 20, 100);
-    const { role, verified } = req.query;
+    const { role, verified, program, programId } = req.query;
 
     const filter = { deleted: { $ne: true } };
 
@@ -23,6 +25,42 @@ export const list = async (req, res, next) => {
 
     if (verified !== undefined) {
       filter.isVerified = verified === 'true';
+    }
+
+    const targetProgram = program || programId;
+    if (targetProgram && targetProgram !== 'all') {
+      let progId = null;
+      let progName = null;
+      if (mongoose.Types.ObjectId.isValid(targetProgram)) {
+        progId = targetProgram;
+        const progDoc = await Program.findById(targetProgram).select('code name').lean();
+        if (progDoc) progName = progDoc.code || progDoc.name;
+      } else {
+        const progDoc = await Program.findOne({
+          $or: [{ code: new RegExp(`^${escapeRegex(targetProgram)}$`, 'i') }, { name: new RegExp(`^${escapeRegex(targetProgram)}$`, 'i') }],
+          deleted: { $ne: true }
+        }).select('_id code name').lean();
+        if (progDoc) {
+          progId = progDoc._id;
+          progName = progDoc.code || progDoc.name;
+        } else {
+          progName = targetProgram;
+        }
+      }
+
+      const progConditions = [
+        ...(progId ? [{ program: progId }, { 'academicDetails.programId': progId }] : []),
+        ...(progName ? [{ 'academicDetails.programName': new RegExp(`^${escapeRegex(progName)}$`, 'i') }] : [])
+      ];
+
+      if (progConditions.length > 0) {
+        if (filter.$or) {
+          filter.$and = (filter.$and || []).concat([{ $or: filter.$or }, { $or: progConditions }]);
+          delete filter.$or;
+        } else {
+          filter.$or = progConditions;
+        }
+      }
     }
 
     const { subscribed } = req.query;
@@ -67,13 +105,17 @@ export const list = async (req, res, next) => {
     }
 
     let sort = { createdAt: -1 };
-    if (sortBy && ['createdAt', 'name', 'email', 'role'].includes(sortBy)) {
+    if (sortBy === 'program') {
+      sort = { program: sortOrder, 'academicDetails.programName': sortOrder, createdAt: -1 };
+    } else if (sortBy && ['createdAt', 'name', 'email', 'role'].includes(sortBy)) {
       sort = { [sortBy]: sortOrder };
     }
 
     const [users, total] = await Promise.all([
       User.find(filter)
         .select('-password -updatedAt') // include createdAt so frontend can show Joined date
+        .populate('program', 'name code durationYears _id')
+        .populate('academicDetails.programId', 'name code _id')
         .sort(sort)
         .skip(skip)
         .limit(limit),
@@ -98,6 +140,7 @@ export const list = async (req, res, next) => {
       const uPackages = pkgsByUser[String(u._id)] || [];
       const primaryUp = uPackages[0] || null;
       const doc = u.toObject ? u.toObject() : u;
+      const resolvedProgram = doc.program || (doc.academicDetails?.programId ? { _id: doc.academicDetails.programId, name: doc.academicDetails.programName, code: doc.academicDetails.programName } : null);
       const hasAcademic =
         doc.role === 'student' &&
         Boolean(doc.academicDetails && (doc.academicDetails.institution || doc.academicDetails.rollNumber || doc.academicDetails.year));
@@ -107,6 +150,7 @@ export const list = async (req, res, next) => {
       );
       return {
         ...doc,
+        program: resolvedProgram,
         packages: uPackages,
         hasActivePackage,
         isFreeTrial,

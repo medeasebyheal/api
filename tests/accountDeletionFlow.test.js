@@ -5,7 +5,9 @@ import 'dotenv/config';
 import { User } from '../src/models/User.js';
 import { Session } from '../src/models/Session.js';
 import { Bookmark } from '../src/models/Bookmark.js';
-import { login, me, deleteAccount } from '../src/controllers/authController.js';
+import { OtpVerification } from '../src/models/OtpVerification.js';
+import { _clearIdempotencyCache } from '../src/utils/email.js';
+import { login, verifyLogin2FA, me, deleteAccount } from '../src/controllers/authController.js';
 
 describe('Account Deletion End-to-End Lifecycle Flow', () => {
   const testEmail = `del_test_${Date.now()}@medease-e2e.com`;
@@ -43,46 +45,97 @@ describe('Account Deletion End-to-End Lifecycle Flow', () => {
     await mongoose.disconnect();
   });
 
-  it('Step 1: Login with registered user and obtain session token', async () => {
-    let responseData = null;
-    let statusCode = 200;
-
-    const req = {
-      body: {
-        email: testEmail,
-        password: testPassword,
-        deviceId: 'e2e-device-1',
-        deviceName: 'Test Phone',
-      },
-      headers: { 'user-agent': 'E2E-Test-Agent' },
-      ip: '127.0.0.1',
-    };
-
-    const res = {
-      status(code) {
-        statusCode = code;
-        return this;
-      },
-      json(data) {
-        responseData = data;
-        return this;
-      },
-    };
-
-    await login(req, res, (err) => {
-      if (err) throw err;
+  it('Step 1: Login with registered user requires 2FA even when device was previously trusted, then issues session after verification', async () => {
+    const originalFetch = globalThis.fetch;
+    const originalBrevoKey = process.env.BREVO_API_KEY;
+    process.env.BREVO_API_KEY = 'test-brevo-key';
+    _clearIdempotencyCache();
+    globalThis.fetch = async () => new Response(JSON.stringify({ messageId: 'e2e-mock-msg' }), {
+      status: 201,
+      headers: { 'Content-Type': 'application/json' },
     });
 
-    assert.equal(statusCode, 200);
-    assert.ok(responseData.token);
-    assert.equal(responseData.user.email, testEmail);
+    try {
+      let responseData = null;
+      let statusCode = 200;
 
-    sessionToken = responseData.token;
+      const req = {
+        body: {
+          email: testEmail,
+          password: testPassword,
+          deviceId: 'e2e-device-1',
+          deviceName: 'Test Phone',
+        },
+        headers: { 'user-agent': 'E2E-Test-Agent' },
+        ip: '127.0.0.1',
+      };
 
-    // Verify session was created in DB
-    const session = await Session.findOne({ user: createdUser._id, valid: true });
-    assert.ok(session);
-    sessionId = session._id;
+      const res = {
+        status(code) {
+          statusCode = code;
+          return this;
+        },
+        json(data) {
+          responseData = data;
+          return this;
+        },
+      };
+
+      await login(req, res, (err) => {
+        if (err) throw err;
+      });
+
+      assert.equal(statusCode, 200);
+      assert.equal(responseData.require2FA, true, 'Device verification must be required on login');
+      assert.equal(responseData.token, undefined, 'Must not return token before OTP verification');
+
+      const otpRecord = await OtpVerification.findOne({ email: testEmail });
+      assert.ok(otpRecord && otpRecord.otp, 'OTP record must exist in DB');
+
+      let verifyData = null;
+      let verifyStatus = 200;
+      const verifyReq = {
+        body: {
+          email: testEmail,
+          otp: otpRecord.otp,
+          deviceId: 'e2e-device-1',
+          deviceName: 'Test Phone',
+        },
+        headers: { 'user-agent': 'E2E-Test-Agent' },
+        ip: '127.0.0.1',
+      };
+      const verifyRes = {
+        status(code) {
+          verifyStatus = code;
+          return this;
+        },
+        json(data) {
+          verifyData = data;
+          return this;
+        },
+      };
+
+      await verifyLogin2FA(verifyReq, verifyRes, (err) => {
+        if (err) throw err;
+      });
+
+      assert.equal(verifyStatus, 200);
+      assert.ok(verifyData.token);
+      assert.equal(verifyData.user.email, testEmail);
+
+      sessionToken = verifyData.token;
+
+      // Verify session was created in DB and bound to device
+      const session = await Session.findOne({ user: createdUser._id, valid: true });
+      assert.ok(session);
+      assert.equal(session.deviceId, 'e2e-device-1');
+      sessionId = session._id;
+    } finally {
+      globalThis.fetch = originalFetch;
+      if (originalBrevoKey === undefined) delete process.env.BREVO_API_KEY;
+      else process.env.BREVO_API_KEY = originalBrevoKey;
+      _clearIdempotencyCache();
+    }
   });
 
   it('Step 2: Profile / Settings - Verify user is authenticated and create user data', async () => {

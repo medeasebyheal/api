@@ -24,6 +24,7 @@ import { sendPasswordResetEmail } from '../utils/email.js';
 import { getReviewerEmail, getReviewerEmails } from '../utils/access.js';
 import { ensureReviewerAccount } from '../utils/reviewerInit.js';
 import { normalizeEmail, getLegacyDotlessGmailVariant } from '../utils/emailNormalizer.js';
+import { extractDeviceContext, verifySessionDeviceMatch } from '../utils/device.js';
 import {
   activateUserTrial,
   parseAcademicYear,
@@ -31,8 +32,51 @@ import {
   getEligibleTrialModuleForYear,
 } from '../config/freeTrial.js';
 
-const signToken = (userId, sid) =>
-  jwt.sign(sid ? { userId, sid } : { userId }, process.env.JWT_SECRET, { expiresIn: process.env.JWT_EXPIRES_IN || '7d' });
+const signToken = (userId, sid, dfp) => {
+  const payload = sid ? { userId, sid } : { userId };
+  if (dfp) payload.dfp = dfp;
+  return jwt.sign(payload, process.env.JWT_SECRET, { expiresIn: process.env.JWT_EXPIRES_IN || '7d' });
+};
+
+/**
+ * Persists or updates verified device metadata on the user document.
+ * Must ONLY be called after successful OTP/2FA code verification.
+ */
+async function upsertVerifiedDeviceRecord(user, deviceContext) {
+  if (!user || !deviceContext?.deviceId) return;
+  const now = new Date();
+  const deviceName = deviceContext.deviceName || 'Browser';
+  const platform = deviceContext.deviceMeta?.platform || '';
+  const os = deviceContext.deviceMeta?.os || '';
+  const browser = deviceContext.deviceMeta?.browser || '';
+  const modelName = deviceContext.deviceMeta?.modelName || '';
+
+  user.trustedDevices = user.trustedDevices || [];
+  const existing = user.trustedDevices.find((d) => d.deviceId === deviceContext.deviceId);
+  if (existing) {
+    existing.name = deviceName || existing.name;
+    existing.fingerprint = deviceContext.deviceFingerprint || existing.fingerprint;
+    existing.platform = platform || existing.platform;
+    existing.os = os || existing.os;
+    existing.browser = browser || existing.browser;
+    existing.modelName = modelName || existing.modelName;
+    existing.verifiedAt = now;
+    existing.lastUsedAt = now;
+  } else {
+    user.trustedDevices.push({
+      deviceId: deviceContext.deviceId,
+      name: deviceName,
+      fingerprint: deviceContext.deviceFingerprint,
+      platform,
+      os,
+      browser,
+      modelName,
+      verifiedAt: now,
+      lastUsedAt: now,
+    });
+  }
+  await user.save();
+}
 
 function generateOtp(length = 6) {
   const digits = '0123456789';
@@ -154,13 +198,29 @@ export const verifyOtp = async (req, res, next) => {
 
     await sendRegistrationConfirmation(email, name).catch(() => { });
 
-    // create a session for the newly registered student
+    const deviceContext = extractDeviceContext(req);
+    if (deviceContext.deviceId) {
+      await upsertVerifiedDeviceRecord(user, deviceContext).catch(() => {});
+    }
+
+    // Create a device-bound session for the newly registered student
     const session = await Session.create({
       user: user._id,
       userAgent: req.headers['user-agent'] || '',
       ip: req.ip,
+      ...(deviceContext.deviceId ? { deviceId: deviceContext.deviceId } : {}),
+      ...(deviceContext.deviceName ? { deviceName: deviceContext.deviceName } : {}),
+      ...(deviceContext.deviceFingerprint ? { deviceFingerprint: deviceContext.deviceFingerprint } : {}),
+      ...(deviceContext.deviceId ? { deviceMeta: deviceContext.deviceMeta } : {}),
+      deviceBound: deviceContext.shouldBindStrict,
+      verifiedAt: new Date(),
+      lastSeen: new Date(),
     });
-    const token = signToken(user._id, session._id);
+    const token = signToken(
+      user._id,
+      session._id,
+      deviceContext.shouldBindStrict ? deviceContext.deviceFingerprint : null
+    );
     const [u, packages] = await Promise.all([
       User.findById(user._id).select('-password').populate('program', 'name code durationYears').lean(),
       UserPackage.find({ user: user._id, status: 'active' }).populate('package').lean(),
@@ -363,62 +423,65 @@ export const login = async (req, res, next) => {
       }
     }
 
-    // 2FA / NEW DEVICE EMAIL VERIFICATION CHECK (Skipped exclusively for dedicated Google Play reviewer account)
-    if (user.role === 'student' && deviceId && !isReviewer) {
-      const isTrusted = (user.trustedDevices || []).some(d => d.deviceId === deviceId);
-      if (!isTrusted) {
-        const otp = generateOtp(6);
-        const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
-        await OtpVerification.deleteMany({ email: user.email });
-        await OtpVerification.create({ email: user.email, otp, expiresAt });
-        const otpResult = await sendOtpVerification(user.email, otp, user.name);
-        if (!otpResult.sent) {
-          console.error('[2FA OTP EMAIL ERROR]', otpResult.error);
-          return res.status(500).json({
-            message: `Failed to send device verification email: ${otpResult.error || 'Email service error'}. Please verify GMAIL_USER and GMAIL_APP_PASSWORD (or set RESEND_API_KEY if hosting on Render free tier, which blocks outbound SMTP ports 25, 465, 587).`,
-            error: otpResult.error
-          });
+    const deviceContext = extractDeviceContext(req);
 
-        }
-
-        return res.json({
-          require2FA: true,
-          email: user.email,
-          message: 'New device detected. Verification code sent to your email.'
+    // ALWAYS REQUIRE EMAIL VERIFICATION CODE ON STUDENT LOGIN
+    // Never auto-trust or skip OTP verification based on saved trustedDevices or omitted deviceId.
+    // Skipped exclusively for dedicated Google Play reviewer account.
+    if (user.role === 'student' && !isReviewer) {
+      const otp = generateOtp(6);
+      const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+      await OtpVerification.deleteMany({ email: user.email });
+      await OtpVerification.create({ email: user.email, otp, expiresAt });
+      const otpResult = await sendOtpVerification(user.email, otp, user.name);
+      if (!otpResult.sent) {
+        console.error('[2FA OTP EMAIL ERROR]', otpResult.error);
+        return res.status(500).json({
+          message: `Failed to send device verification email: ${otpResult.error || 'Email service error'}. Please verify GMAIL_USER and GMAIL_APP_PASSWORD (or set RESEND_API_KEY if hosting on Render free tier, which blocks outbound SMTP ports 25, 465, 587).`,
+          error: otpResult.error
         });
       }
 
-      // Update lastUsedAt for trusted device fire-and-forget
-      User.updateOne(
-        { _id: user._id, 'trustedDevices.deviceId': deviceId },
-        { $set: { 'trustedDevices.$.lastUsedAt': new Date() } }
-      ).catch(() => { });
+      return res.json({
+        require2FA: true,
+        email: user.email,
+        message: 'Verification required. We sent a verification code to your email.'
+      });
     }
 
     // Auto-record reviewer's device in trustedDevices so device records stay clean
-    if (isReviewer && deviceId) {
-      const isTrusted = (user.trustedDevices || []).some(d => d.deviceId === deviceId);
+    if (isReviewer && deviceContext.deviceId) {
+      const isTrusted = (user.trustedDevices || []).some(d => d.deviceId === deviceContext.deviceId);
       if (!isTrusted) {
         User.updateOne(
           { _id: user._id },
-          { $push: { trustedDevices: { deviceId, name: deviceName || 'Google Play Review Device', lastUsedAt: new Date() } } }
+          {
+            $push: {
+              trustedDevices: {
+                deviceId: deviceContext.deviceId,
+                name: deviceContext.deviceName || 'Google Play Review Device',
+                fingerprint: deviceContext.deviceFingerprint,
+                verifiedAt: new Date(),
+                lastUsedAt: new Date(),
+              }
+            }
+          }
         ).catch(() => { });
       }
     }
 
-    // For normal students, invalidate previous sessions BEFORE creating new session.
-    // For reviewer account, preserve multi-session validity so automated Google Play test bots running concurrently do not log each other out.
-    if (user.role === 'student' && !isReviewer) {
-      await Session.updateMany({ user: user._id }, { valid: false }).catch(() => { });
-    }
-
-    // Parallelize Session creation and UserPackage lookup
+    // Parallelize Session creation and UserPackage lookup (Admins & Reviewer)
     const [session, packages] = await Promise.all([
       Session.create({
         user: user._id,
         userAgent: req.headers['user-agent'] || '',
         ip: req.ip,
-        deviceId: deviceId || 'unknown'
+        deviceId: deviceContext.deviceId || 'unknown',
+        deviceName: deviceContext.deviceName || undefined,
+        deviceFingerprint: deviceContext.deviceFingerprint || undefined,
+        deviceMeta: deviceContext.deviceId ? deviceContext.deviceMeta : undefined,
+        deviceBound: false,
+        lastSeen: new Date(),
       }),
       UserPackage.find({ user: user._id, status: 'active' }).populate('package').lean(),
     ]);
@@ -443,36 +506,45 @@ export const login = async (req, res, next) => {
 
 export const verifyLogin2FA = async (req, res, next) => {
   try {
-    const { email, otp, deviceId, deviceName } = req.body;
-    if (!email || !otp || !deviceId) {
+    const { email, otp } = req.body || {};
+    const deviceContext = extractDeviceContext(req);
+    const deviceId = deviceContext.deviceId;
+    const cleanOtp = otp != null ? String(otp).trim() : '';
+
+    if (!email || !cleanOtp || !deviceId) {
       return res.status(400).json({ message: 'Email, OTP and deviceId are required' });
     }
     const cleanEmail = normalizeEmail(email);
 
-    let [user, record] = await Promise.all([
-      User.findOne({ email: cleanEmail }),
-      OtpVerification.findOne({ email: cleanEmail, otp })
-    ]);
-
+    let user = await User.findOne({ email: cleanEmail }).populate('program', 'name code durationYears');
+    let lookupEmail = cleanEmail;
     let isLegacyDotlessMatch = false;
+
     if (!user) {
       const legacyVariant = getLegacyDotlessGmailVariant(cleanEmail);
       if (legacyVariant) {
-        user = await User.findOne({ email: legacyVariant });
-        if (!record) {
-          record = await OtpVerification.findOne({ email: legacyVariant, otp });
+        user = await User.findOne({ email: legacyVariant }).populate('program', 'name code durationYears');
+        if (user) {
+          lookupEmail = legacyVariant;
+          isLegacyDotlessMatch = true;
         }
-        if (user) isLegacyDotlessMatch = true;
       }
     }
 
-    if (!user) return res.status(404).json({ message: 'User not found' });
+    if (!user || user.deleted) return res.status(404).json({ message: 'User not found' });
+    if (user.isBlocked) {
+      return res.status(403).json({
+        code: 'ACCOUNT_BLOCKED',
+        message: 'Your account is currently unavailable. Please contact support.',
+      });
+    }
+
+    const emailQuery = isLegacyDotlessMatch ? { $in: [cleanEmail, lookupEmail] } : cleanEmail;
+    const record = await OtpVerification.findOneAndDelete({ email: emailQuery, otp: cleanOtp });
 
     if (!record || new Date() > record.expiresAt) {
       return res.status(400).json({ message: 'Invalid or expired verification code' });
     }
-
-    await OtpVerification.deleteOne({ _id: record._id });
 
     if (isLegacyDotlessMatch) {
       try {
@@ -486,40 +558,41 @@ export const verifyLogin2FA = async (req, res, next) => {
       }
     }
 
-    // Add device to trusted devices if not already added
-    const deviceExists = (user.trustedDevices || []).some(d => d.deviceId === deviceId);
-    if (!deviceExists) {
-      user.trustedDevices = user.trustedDevices || [];
-      user.trustedDevices.push({
-        deviceId,
-        deviceName: deviceName || 'Browser',
-        addedAt: new Date(),
-        lastUsedAt: new Date()
-      });
-      await user.save();
-    } else {
-      await User.updateOne(
-        { _id: user._id, 'trustedDevices.deviceId': deviceId },
-        { $set: { 'trustedDevices.$.lastUsedAt': new Date() } }
-      ).catch(() => { });
+    const reviewerEmail = getReviewerEmail();
+    const isReviewer = Boolean(user.isReviewer === true || normalizeEmail(user.email) === reviewerEmail);
+
+    // Invalidate previous student sessions strictly BEFORE creating the new device-bound session
+    if (user.role === 'student' && !isReviewer) {
+      await Session.updateMany({ user: user._id, valid: true }, { $set: { valid: false } });
     }
 
-    // Invalidate previous student sessions
-    if (user.role === 'student') {
-      await Session.updateMany({ user: user._id }, { valid: false }).catch(() => { });
-    }
+    // Save or update device information ONLY after successful OTP verification
+    await upsertVerifiedDeviceRecord(user, deviceContext);
+
+    const minVerifiedMs = user.deviceTrustRevokedAt ? new Date(user.deviceTrustRevokedAt).getTime() + 1 : 0;
+    const verifiedAt = new Date(Math.max(Date.now(), minVerifiedMs));
 
     const [session, packages] = await Promise.all([
       Session.create({
         user: user._id,
         userAgent: req.headers['user-agent'] || '',
         ip: req.ip,
-        deviceId: deviceId || 'unknown'
+        deviceId: deviceContext.deviceId,
+        deviceName: deviceContext.deviceName || 'Browser',
+        deviceFingerprint: deviceContext.deviceFingerprint,
+        deviceMeta: deviceContext.deviceMeta,
+        deviceBound: deviceContext.shouldBindStrict,
+        verifiedAt,
+        lastSeen: verifiedAt,
       }),
       UserPackage.find({ user: user._id, status: 'active' }).populate('package').lean(),
     ]);
 
-    const token = signToken(user._id, session._id);
+    const token = signToken(
+      user._id,
+      session._id,
+      deviceContext.shouldBindStrict ? deviceContext.deviceFingerprint : null
+    );
     const uObj = user.toObject ? user.toObject() : user;
     delete uObj.password;
 
@@ -554,7 +627,7 @@ export const refreshToken = async (req, res, next) => {
     }
 
     const [user, session] = await Promise.all([
-      User.findById(decoded.userId).select('-password').lean(),
+      User.findById(decoded.userId).select('-password').populate('program', 'name code durationYears').lean(),
       Session.findById(decoded.sid).lean().catch(() => null),
     ]);
 
@@ -565,18 +638,49 @@ export const refreshToken = async (req, res, next) => {
       return res.status(401).json({ message: 'Account blocked' });
     }
     if (!session || !session.valid || String(session.user) !== String(decoded.userId)) {
-      return res.status(401).json({ message: 'Session invalid or revoked' });
+      return res.status(401).json({ code: 'SESSION_INVALID', message: 'Session invalid or revoked' });
     }
 
     // Enforce maximum session lifetime (30 days)
     const MAX_SESSION_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
     if (session.createdAt && Date.now() - new Date(session.createdAt).getTime() > MAX_SESSION_LIFETIME_MS) {
-      await Session.updateOne({ _id: session._id }, { valid: false }).catch(() => { });
-      return res.status(401).json({ message: 'Session expired. Please log in again.' });
+      await Session.updateOne({ _id: session._id }, { $set: { valid: false } }).catch(() => {});
+      return res.status(401).json({ code: 'SESSION_EXPIRED', message: 'Session expired. Please log in again.' });
     }
 
-    // Touch lastSeen throttled
-    Session.updateOne({ _id: session._id }, { lastSeen: new Date() }).catch(() => { });
+    const reviewerEmails = getReviewerEmails();
+    const isReviewer = Boolean(user.isReviewer === true || reviewerEmails.includes(normalizeEmail(user.email)));
+
+    let boundFingerprint = session.deviceBound ? session.deviceFingerprint : null;
+    if (user.role === 'student' && !isReviewer) {
+      const deviceCheck = verifySessionDeviceMatch(req, session, decoded, user);
+      if (!deviceCheck.valid) {
+        return res.status(401).json({
+          code: deviceCheck.code || 'DEVICE_MISMATCH',
+          message: deviceCheck.message || 'Device verification required. Please log in again on this device.',
+        });
+      }
+
+      if (deviceCheck.shouldBindFingerprint && deviceCheck.reqDevice?.deviceFingerprint) {
+        boundFingerprint = deviceCheck.reqDevice.deviceFingerprint;
+        Session.updateOne(
+          { _id: session._id },
+          {
+            $set: {
+              deviceBound: true,
+              deviceFingerprint: boundFingerprint,
+              deviceMeta: deviceCheck.reqDevice.deviceMeta,
+              ...(deviceCheck.reqDevice.deviceName ? { deviceName: deviceCheck.reqDevice.deviceName } : {}),
+              lastSeen: new Date(),
+            },
+          }
+        ).catch(() => {});
+      } else {
+        Session.updateOne({ _id: session._id }, { $set: { lastSeen: new Date() } }).catch(() => {});
+      }
+    } else {
+      Session.updateOne({ _id: session._id }, { $set: { lastSeen: new Date() } }).catch(() => {});
+    }
 
     // Fetch user's active packages
     const packages = await UserPackage.find({ user: user._id, status: 'active' })
@@ -585,7 +689,7 @@ export const refreshToken = async (req, res, next) => {
 
     const cleanPackages = (packages || []).filter((up) => up && up.package);
 
-    const newToken = signToken(user._id, session._id);
+    const newToken = signToken(user._id, session._id, boundFingerprint);
     const uObj = user.toObject ? user.toObject() : user;
     delete uObj.password;
 
@@ -603,7 +707,7 @@ export const logout = async (req, res, next) => {
   try {
     const sid = req.session?._id || (req.user && req.user.currentSid);
     if (sid) {
-      Session.updateOne({ _id: sid }, { valid: false }).catch(() => { });
+      await Session.updateOne({ _id: sid }, { $set: { valid: false } }).catch(() => { });
     }
     res.json({ message: 'Logged out' });
   } catch (err) {

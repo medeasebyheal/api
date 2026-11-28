@@ -6,6 +6,7 @@ import { uploadBufferToR2 } from '../config/r2.js';
 import * as admin from '../controllers/adminContentController.js';
 import * as analytics from '../controllers/adminAnalyticsController.js';
 import * as migration from '../controllers/adminMigrationController.js';
+import * as security from '../controllers/adminSecurityController.js';
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
 const uploadPdf = multer({ storage: multer.memoryStorage(), limits: { fileSize: 105 * 1024 * 1024 } });
@@ -104,6 +105,8 @@ router.post('/seed-reviewer-accounts', admin.seedReviewerAccountsEndpoint);
 router.get('/migration/r2/status', migration.getR2MigrationStatus);
 router.post('/migration/r2/dry-run', migration.dryRunR2Migration);
 router.post('/migration/r2/perform', migration.performR2Migration);
+router.get('/security/overview', security.getSecurityOverview);
+router.post('/security/revoke-all-devices', security.revokeAllTrustedDevices);
 
 router.get('/subjects/:subjectId/one-shot-lectures', admin.listOneShotLectures);
 router.post('/subjects/:subjectId/one-shot-lectures', admin.createOneShotLecture);

@@ -7,7 +7,9 @@ import dotenv from 'dotenv';
 import { normalizeEmail, getLegacyDotlessGmailVariant } from '../src/utils/emailNormalizer.js';
 import { User } from '../src/models/User.js';
 import { OtpVerification } from '../src/models/OtpVerification.js';
-import { register, verifyOtp, login } from '../src/controllers/authController.js';
+import { Session } from '../src/models/Session.js';
+import { _clearIdempotencyCache } from '../src/utils/email.js';
+import { register, verifyOtp, login, verifyLogin2FA } from '../src/controllers/authController.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -23,8 +25,59 @@ describe('Email Normalization & Authentication Pipeline Suite', () => {
   const dottedNonGmail = `dr.ayesha.khan.${Date.now()}@nixorcollege.edu.pk`;
   const plainExistingEmail = `existing.student.${Date.now()}@example.com`;
   const defaultPassword = 'SecurePassword123#';
+  let originalFetch;
+  let originalBrevoKey;
+
+  async function loginAndVerify(emailInput, password, deviceId = 'email-norm-test-device') {
+    let responseCode = 200;
+    let responseBody = null;
+    await login(
+      {
+        body: { email: emailInput, password, deviceId },
+        headers: {},
+        ip: '127.0.0.1',
+      },
+      {
+        status(code) { responseCode = code; return this; },
+        json(data) { responseBody = data; return this; },
+      },
+      () => {}
+    );
+
+    if (responseCode !== 200 || !responseBody?.require2FA) {
+      return { responseCode, responseBody };
+    }
+
+    const otpRecord = await OtpVerification.findOne({ email: responseBody.email });
+    assert.ok(otpRecord && otpRecord.otp, '2FA OTP must be persisted for verification');
+
+    let verifyCode = 200;
+    let verifyBody = null;
+    await verifyLogin2FA(
+      {
+        body: { email: emailInput, otp: otpRecord.otp, deviceId, deviceName: 'Test Device' },
+        headers: {},
+        ip: '127.0.0.1',
+      },
+      {
+        status(code) { verifyCode = code; return this; },
+        json(data) { verifyBody = data; return this; },
+      },
+      () => {}
+    );
+    return { responseCode: verifyCode, responseBody: verifyBody, loginBody: responseBody };
+  }
 
   before(async () => {
+    originalFetch = globalThis.fetch;
+    originalBrevoKey = process.env.BREVO_API_KEY;
+    process.env.BREVO_API_KEY = 'test-brevo-key';
+    _clearIdempotencyCache();
+    globalThis.fetch = async () => new Response(JSON.stringify({ messageId: 'norm-mock-msg' }), {
+      status: 201,
+      headers: { 'Content-Type': 'application/json' },
+    });
+
     if (mongoose.connection.readyState !== 1) {
       await mongoose.connect(MONGODB_URI);
     }
@@ -35,6 +88,17 @@ describe('Email Normalization & Authentication Pipeline Suite', () => {
   });
 
   after(async () => {
+    globalThis.fetch = originalFetch;
+    if (originalBrevoKey === undefined) delete process.env.BREVO_API_KEY;
+    else process.env.BREVO_API_KEY = originalBrevoKey;
+    _clearIdempotencyCache();
+
+    const users = await User.find({
+      email: { $in: [dottedGmail, dottedNonGmail, plainExistingEmail] }
+    }).select('_id').lean();
+    if (users.length > 0) {
+      await Session.deleteMany({ user: { $in: users.map(u => u._id) } });
+    }
     await User.deleteMany({
       email: { $in: [dottedGmail, dottedNonGmail, plainExistingEmail] }
     });
@@ -191,30 +255,7 @@ describe('Email Normalization & Authentication Pipeline Suite', () => {
 
   describe('3. Login Authentication & Variations', () => {
     it('login succeeds using the exact registered dotted Gmail address', async () => {
-      let responseCode = 200;
-      let responseBody = null;
-
-      const req = {
-        body: {
-          email: dottedGmail,
-          password: defaultPassword,
-        },
-        headers: {},
-        ip: '127.0.0.1',
-      };
-
-      const res = {
-        status(code) {
-          responseCode = code;
-          return this;
-        },
-        json(data) {
-          responseBody = data;
-          return this;
-        },
-      };
-
-      await login(req, res, () => {});
+      const { responseCode, responseBody } = await loginAndVerify(dottedGmail, defaultPassword);
 
       assert.equal(responseCode, 200, `Login should succeed: ${JSON.stringify(responseBody)}`);
       assert.ok(responseBody.token, 'Token returned');
@@ -255,30 +296,7 @@ describe('Email Normalization & Authentication Pipeline Suite', () => {
     });
 
     it('login succeeds with case-insensitive variation of registered dotted address', async () => {
-      let responseCode = 200;
-      let responseBody = null;
-
-      const req = {
-        body: {
-          email: dottedGmail.toUpperCase(),
-          password: defaultPassword,
-        },
-        headers: {},
-        ip: '127.0.0.1',
-      };
-
-      const res = {
-        status(code) {
-          responseCode = code;
-          return this;
-        },
-        json(data) {
-          responseBody = data;
-          return this;
-        },
-      };
-
-      await login(req, res, () => {});
+      const { responseCode, responseBody } = await loginAndVerify(dottedGmail.toUpperCase(), defaultPassword);
 
       assert.equal(responseCode, 200);
       assert.ok(responseBody.token);
@@ -286,30 +304,7 @@ describe('Email Normalization & Authentication Pipeline Suite', () => {
     });
 
     it('login succeeds with leading and trailing whitespace on dotted address', async () => {
-      let responseCode = 200;
-      let responseBody = null;
-
-      const req = {
-        body: {
-          email: `   ${dottedGmail}   `,
-          password: defaultPassword,
-        },
-        headers: {},
-        ip: '127.0.0.1',
-      };
-
-      const res = {
-        status(code) {
-          responseCode = code;
-          return this;
-        },
-        json(data) {
-          responseBody = data;
-          return this;
-        },
-      };
-
-      await login(req, res, () => {});
+      const { responseCode, responseBody } = await loginAndVerify(`   ${dottedGmail}   `, defaultPassword);
 
       assert.equal(responseCode, 200);
       assert.ok(responseBody.token);
@@ -317,30 +312,7 @@ describe('Email Normalization & Authentication Pipeline Suite', () => {
     });
 
     it('login succeeds for dotted non-Gmail address with case and whitespace variation', async () => {
-      let responseCode = 200;
-      let responseBody = null;
-
-      const req = {
-        body: {
-          email: `  ${dottedNonGmail.toUpperCase()}  `,
-          password: defaultPassword,
-        },
-        headers: {},
-        ip: '127.0.0.1',
-      };
-
-      const res = {
-        status(code) {
-          responseCode = code;
-          return this;
-        },
-        json(data) {
-          responseBody = data;
-          return this;
-        },
-      };
-
-      await login(req, res, () => {});
+      const { responseCode, responseBody } = await loginAndVerify(`  ${dottedNonGmail.toUpperCase()}  `, defaultPassword);
 
       assert.equal(responseCode, 200);
       assert.equal(responseBody.user.email, dottedNonGmail);
@@ -392,30 +364,7 @@ describe('Email Normalization & Authentication Pipeline Suite', () => {
         isVerified: true,
       });
 
-      let responseCode = 200;
-      let responseBody = null;
-
-      const req = {
-        body: {
-          email: `  ${plainExistingEmail.toUpperCase()}  `,
-          password: defaultPassword,
-        },
-        headers: {},
-        ip: '127.0.0.1',
-      };
-
-      const res = {
-        status(code) {
-          responseCode = code;
-          return this;
-        },
-        json(data) {
-          responseBody = data;
-          return this;
-        },
-      };
-
-      await login(req, res, () => {});
+      const { responseCode, responseBody } = await loginAndVerify(`  ${plainExistingEmail.toUpperCase()}  `, defaultPassword);
 
       assert.equal(responseCode, 200);
       assert.equal(responseBody.user.email, plainExistingEmail);
@@ -448,30 +397,7 @@ describe('Email Normalization & Authentication Pipeline Suite', () => {
       });
 
       // 2. User logs in with intended dotted address
-      let responseCode = 200;
-      let responseBody = null;
-
-      const req = {
-        body: {
-          email: intendedDottedEmail,
-          password: defaultPassword,
-        },
-        headers: {},
-        ip: '127.0.0.1',
-      };
-
-      const res = {
-        status(code) {
-          responseCode = code;
-          return this;
-        },
-        json(data) {
-          responseBody = data;
-          return this;
-        },
-      };
-
-      await login(req, res, () => {});
+      const { responseCode, responseBody } = await loginAndVerify(intendedDottedEmail, defaultPassword);
 
       assert.equal(responseCode, 200, `Self-healing login should succeed: ${JSON.stringify(responseBody)}`);
       assert.ok(responseBody.token, 'Token must be issued');
@@ -482,6 +408,7 @@ describe('Email Normalization & Authentication Pipeline Suite', () => {
       assert.equal(updatedUser.email, intendedDottedEmail, 'User record in DB must be self-healed to dotted email');
 
       // 4. Clean up
+      await Session.deleteMany({ user: user._id });
       await User.deleteOne({ _id: user._id });
     });
 
