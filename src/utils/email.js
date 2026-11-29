@@ -894,3 +894,21 @@ export async function sendPasswordResetEmail(email, token, name, options = {}) {
     idempotencyKey: options?.idempotencyKey,
   });
 }
+
+export async function sendPasswordResetOtpEmail(email, otp, name, options = {}) {
+  const safeName = escapeHtml(name || '');
+  const safeOtp = escapeHtml(otp);
+  const expiryMinutes = Number(process.env.PASSWORD_RESET_OTP_EXPIRES_MINUTES || 5);
+  return sendEmail({
+    to: email,
+    subject: 'MEDEASE – Password Reset Verification Code',
+    text: `Hi ${name || ''}, your MEDEASE password reset code is ${otp}. It expires in ${expiryMinutes} minutes.`,
+    html: wrapEmailHtml(`
+      <p class="greeting">Hi ${safeName || 'there'},</p>
+      <p class="body-text">Use the verification code below to reset your MEDEASE password. This code expires in <strong>${expiryMinutes} minutes</strong>.</p>
+      <div class="otp-box"><div class="otp-code">${safeOtp}</div></div>
+      <p class="body-text">For your security, do not share this code with anyone. If you did not request a password reset, you can safely ignore this email.</p>
+    `),
+    idempotencyKey: options?.idempotencyKey,
+  });
+}

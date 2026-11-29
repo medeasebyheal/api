@@ -131,7 +131,7 @@ export const listModules = async (req, res, next) => {
   try {
     const modules = await Module.find({ year: req.params.yearId })
       .sort({ createdAt: 1 })
-      .select('_id name description imageUrl mobileImageUrl year isProffBuster universityType')
+      .select('_id name description imageUrl mobileImageUrl year program isProffBuster universityType')
       .lean();
 
     const filteredModules = (
@@ -157,7 +157,7 @@ export const listModules = async (req, res, next) => {
 export const getModule = async (req, res, next) => {
   try {
     const mod = await Module.findById(req.params.moduleId)
-      .select('_id name description imageUrl mobileImageUrl year isProffBuster universityType')
+      .select('_id name description imageUrl mobileImageUrl year program isProffBuster universityType')
       .lean();
 
     if (!mod) return res.status(404).json({ message: 'Module not found' });
@@ -327,9 +327,9 @@ export const getTopic = async (req, res, next) => {
       Ospe.countDocuments({ topic: topic._id, deleted: { $ne: true } }),
       hasAccess
         ? Ospe.find({ topic: topic._id, deleted: { $ne: true } })
-            .select('_id name description thumbnailUrl type stations questions createdAt')
-            .sort({ createdAt: 1 })
-            .lean()
+          .select('_id name description thumbnailUrl type stations questions createdAt')
+          .sort({ createdAt: 1 })
+          .lean()
         : Promise.resolve([]),
     ]);
 
@@ -354,7 +354,7 @@ export const getTopic = async (req, res, next) => {
     if (hasAccess && includeMcqs) {
       const { Mcq } = await import('../models/Mcq.js');
       const mcqs = await Mcq.find({ topic: topic._id }).sort({ createdAt: 1 }).lean();
-      
+
       const grouped = {};
       mcqs.forEach(mcq => {
         const setName = mcq.mcqSet?.trim() || 'Default';

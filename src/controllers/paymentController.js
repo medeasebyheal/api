@@ -7,10 +7,19 @@ import { User } from '../models/User.js';
 import { Package } from '../models/Package.js';
 import { Program } from '../models/Program.js';
 import { Plan } from '../models/Plan.js';
+import Counter from '../models/Counter.js';
 import { sendPaymentApproved, sendPaymentRejected, sendAccountVerified, sendPaymentReceived } from '../utils/email.js';
 import { getUserUniversityType, getPackageUniversityType } from '../utils/access.js';
 import { isFreeTrialPackage } from '../config/freeTrial.js';
 import { parsePaginationParams, buildPaginationResponse, escapeRegex } from '../utils/pagination.js';
+
+const parseOptionalNumber = (val) => {
+  if (val === undefined || val === null) return undefined;
+  const trimmed = String(val).trim();
+  if (!trimmed || trimmed === 'undefined' || trimmed === 'null' || trimmed === 'NaN') return undefined;
+  const num = Number(trimmed);
+  return Number.isFinite(num) ? num : undefined;
+};
 
 export const create = async (req, res, next) => {
   try {
@@ -28,6 +37,10 @@ export const create = async (req, res, next) => {
 
     const receiptUrl = req.file?.url;
     if (!receiptUrl) return res.status(400).json({ message: 'Receipt image is required' });
+
+    if (!packageId || !mongoose.Types.ObjectId.isValid(packageId)) {
+      return res.status(400).json({ message: 'Valid packageId is required' });
+    }
 
     const pkg = await Package.findById(packageId);
     if (!pkg || pkg.isActive === false) return res.status(404).json({ message: 'Package not found or inactive' });
@@ -77,7 +90,7 @@ export const create = async (req, res, next) => {
         if (!ex?.package) continue;
         if (isFreeTrialPackage(ex.package)) continue;
 
-        const existingType = ex.package.type;
+        const existingType = String(ex.package.type || '');
         const existingYear = ex.package.year;
 
         if (existingYear !== pkg.year) continue;
@@ -103,11 +116,11 @@ export const create = async (req, res, next) => {
     }
 
     // Backend-calculated prices and discounts to guarantee financial integrity
-    const pkgPrice = Number(pkg.price) || 0;
+    const pkgPrice = Number.isFinite(Number(pkg.price)) ? Number(pkg.price) : 0;
     const submittedAmount = Number(amount);
     const originalAmount = promoCodeInput ? pkgPrice : (Number.isFinite(submittedAmount) && submittedAmount >= 0 ? submittedAmount : pkgPrice);
     let discountAmount = 0;
-    let finalAmount = originalAmount;
+    let finalAmount = Number.isFinite(originalAmount) ? originalAmount : 0;
     let appliedPromoId = null;
     let promoSnapshot = null;
 
@@ -144,16 +157,18 @@ export const create = async (req, res, next) => {
       price: pkgPrice,
     };
 
+    const parsedYear = parseOptionalNumber(year);
+    const parsedPart = parseOptionalNumber(part);
     const academicDetails =
-      institution != null || college != null || rollNumber != null || batch != null || year != null || part != null
+      institution != null || college != null || rollNumber != null || batch != null || parsedYear !== undefined || parsedPart !== undefined
         ? {
-            institution: institution?.trim?.() || undefined,
-            college: college?.trim?.() || undefined,
-            rollNumber: rollNumber?.trim?.() || undefined,
-            batch: batch?.trim?.() || undefined,
-            year: year !== '' && year !== undefined ? Number(year) : undefined,
-            part: part !== '' && part !== undefined ? Number(part) : undefined,
-          }
+          institution: institution?.trim?.() || undefined,
+          college: college?.trim?.() || undefined,
+          rollNumber: rollNumber?.trim?.() || undefined,
+          batch: batch?.trim?.() || undefined,
+          year: parsedYear,
+          part: parsedPart,
+        }
         : undefined;
 
     const pad = (n, len = 4) => String(n).padStart(len, '0');
@@ -161,15 +176,19 @@ export const create = async (req, res, next) => {
     const ymd = `${now.getFullYear()}${pad(now.getMonth() + 1, 2)}${pad(now.getDate(), 2)}`;
     const counterKey = `MBH-${ymd}`;
 
-    const Counter = (await import('../models/Counter.js')).default;
+    let seq;
+    try {
+      const counterDoc = await Counter.findOneAndUpdate(
+        { key: counterKey },
+        { $inc: { seq: 1 } },
+        { upsert: true, new: true }
+      );
+      seq = counterDoc?.seq || 1;
+    } catch (counterErr) {
+      console.warn('[Payment Counter Fallback]', counterErr?.message || counterErr);
+      seq = `${Date.now().toString().slice(-6)}${Math.floor(Math.random() * 90 + 10)}`;
+    }
 
-    const counterDoc = await Counter.findOneAndUpdate(
-      { key: counterKey },
-      { $inc: { seq: 1 } },
-      { upsert: true, new: true }
-    );
-
-    const seq = counterDoc.seq || 1;
     const subscriptionId = `MBH-${ymd}-${pad(seq, 4)}`;
 
     const payment = await Payment.create({
@@ -190,7 +209,11 @@ export const create = async (req, res, next) => {
     // NOTE: PromoCode usageCount is NOT incremented here.
     // It is ONLY incremented when the payment is confirmed and approved by admin.
 
-    await sendPaymentReceived(req.user.email, req.user.name, subscriptionId);
+    if (req.user?.email) {
+      await sendPaymentReceived(req.user.email, req.user.name || 'Student', subscriptionId).catch((emailErr) => {
+        console.error('[Payment Received Email Error]', emailErr?.message || emailErr);
+      });
+    }
 
     const populated = await Payment.findById(payment._id)
       .populate('package')
@@ -332,9 +355,9 @@ export const list = async (req, res, next) => {
       Payment.countDocuments(filter),
       req.user.role === 'superadmin'
         ? Payment.aggregate([
-            { $match: { status: 'approved' } },
-            { $group: { _id: null, total: { $sum: '$amount' } } },
-          ])
+          { $match: { status: 'approved' } },
+          { $group: { _id: null, total: { $sum: '$amount' } } },
+        ])
         : Promise.resolve([]),
       req.user.role === 'superadmin'
         ? Payment.countDocuments({ status: 'pending' })
@@ -419,123 +442,123 @@ export const verify = async (req, res, next) => {
         }
       }
 
-      if (pkg && !pkg.type.endsWith('-free')) {
-        const existingUserPackages = await UserPackage.find({ user: payment.user._id, status: 'active' }).populate('package').lean();
+        if (pkg && !isFreeTrialPackage(pkg)) {
+          const existingUserPackages = await UserPackage.find({ user: payment.user._id, status: 'active' }).populate('package').lean();
 
-        const freeTrialsToRemove = existingUserPackages.filter(
-          (up) => up.package && up.package.type.endsWith('-free')
+          const freeTrialsToRemove = existingUserPackages.filter(
+              (up) => up.package && isFreeTrialPackage(up.package)
         );
 
-        if (freeTrialsToRemove.length > 0) {
-          await UserPackage.deleteMany({
-            _id: { $in: freeTrialsToRemove.map((up) => up._id) },
-          });
-        }
+if (freeTrialsToRemove.length > 0) {
+  await UserPackage.deleteMany({
+    _id: { $in: freeTrialsToRemove.map((up) => up._id) },
+  });
+}
       }
 
-      await UserPackage.create({
-        user: payment.user._id,
-        package: payment.package._id,
-        status: 'active',
-        approvedAt: new Date(),
-      });
+await UserPackage.create({
+  user: payment.user._id,
+  package: payment.package._id,
+  status: 'active',
+  approvedAt: new Date(),
+});
 
-      const paymentPkg = await Package.findById(payment.package._id).populate('plan').lean();
+const paymentPkg = await Package.findById(payment.package._id).populate('plan').lean();
 
-      let plan = paymentPkg?.plan;
+let plan = paymentPkg?.plan;
 
-      if (!plan && paymentPkg) {
-        if (paymentPkg.type === 'master_proff') {
-          plan = await Plan.findOne({ planKey: 'master-proff' }).lean();
-        } else {
-          plan = await Plan.findOne({
-            year: paymentPkg.year,
-            part: paymentPkg.part,
-            type: paymentPkg.type,
-          }).lean();
-        }
-      }
-
-      const user = await User.findById(payment.user._id);
-
-      if (plan) {
-        user.activePlanId = plan._id;
-      }
-
-      if (!user.isVerified) {
-        user.isVerified = true;
-        await sendAccountVerified(user.email, user.name);
-      }
-
-      await user.save();
-
-      // Track promo code purchase after successful payment and confirmed package activation
-      if (payment.promoCode) {
-        const promo = await PromoCode.findById(payment.promoCode);
-        const originalPrice = payment.originalAmount != null
-          ? payment.originalAmount
-          : (payment.packageSnapshot?.price || pkg?.price || payment.amount);
-        const discountAmount = payment.discountAmount != null
-          ? payment.discountAmount
-          : Math.max(0, originalPrice - payment.amount);
-        const finalAmount = payment.amount;
-
-        const promoCodeString = payment.promoCodeSnapshot?.code || promo?.code || 'PROMO';
-        const discountType = payment.promoCodeSnapshot?.discountType || promo?.discountType || 'fixed';
-        const discountValue = payment.promoCodeSnapshot?.discountValue ?? (promo?.discountValue || 0);
-
-        // Record historical snapshot idempotently to prevent duplicate records
-        await PromoCodePurchase.findOneAndUpdate(
-          { payment: payment._id },
-          {
-            $set: {
-              promoCode: payment.promoCode,
-              promoCodeString,
-              discountType,
-              discountValue,
-              user: payment.user._id,
-              userName: payment.user.name || 'Student',
-              userEmail: payment.user.email || '',
-              package: pkg?._id || payment.package,
-              packageName: payment.packageSnapshot?.name || pkg?.name || 'Package',
-              originalPrice,
-              discountAmount,
-              finalAmount,
-              transactionId: payment.subscriptionId || String(payment._id),
-              purchaseDate: payment.verifiedAt || new Date(),
-              paymentStatus: 'successful',
-            },
-          },
-          { upsert: true, new: true, setDefaultsOnInsert: true }
-        );
-
-        // Increment promo code usage count atomically on successful activation
-        await PromoCode.findByIdAndUpdate(payment.promoCode, {
-          $inc: { usageCount: 1 },
-        });
-      }
-
-      await sendPaymentApproved(payment.user.email, payment.user.name, payment.subscriptionId);
-    } else {
-      await sendPaymentRejected(payment.user.email, payment.user.name, rejectionReason);
-    }
-
-    const updated = await Payment.findById(payment._id)
-      .populate({
-        path: 'user',
-        select: 'name email program academicDetails',
-        populate: { path: 'program', select: 'name code' },
-      })
-      .populate({
-        path: 'package',
-        populate: { path: 'program', select: 'name code' },
-      })
-      .populate('promoCode');
-
-    res.json(updated);
-  } catch (err) {
-    next(err);
+if (!plan && paymentPkg) {
+  if (paymentPkg.type === 'master_proff') {
+    plan = await Plan.findOne({ planKey: 'master-proff' }).lean();
+  } else {
+    plan = await Plan.findOne({
+      year: paymentPkg.year,
+      part: paymentPkg.part,
+      type: paymentPkg.type,
+    }).lean();
   }
+}
+
+const user = await User.findById(payment.user._id);
+
+if (plan) {
+  user.activePlanId = plan._id;
+}
+
+if (!user.isVerified) {
+  user.isVerified = true;
+  await sendAccountVerified(user.email, user.name);
+}
+
+await user.save();
+
+// Track promo code purchase after successful payment and confirmed package activation
+if (payment.promoCode) {
+  const promo = await PromoCode.findById(payment.promoCode);
+  const originalPrice = payment.originalAmount != null
+    ? payment.originalAmount
+    : (payment.packageSnapshot?.price || pkg?.price || payment.amount);
+  const discountAmount = payment.discountAmount != null
+    ? payment.discountAmount
+    : Math.max(0, originalPrice - payment.amount);
+  const finalAmount = payment.amount;
+
+  const promoCodeString = payment.promoCodeSnapshot?.code || promo?.code || 'PROMO';
+  const discountType = payment.promoCodeSnapshot?.discountType || promo?.discountType || 'fixed';
+  const discountValue = payment.promoCodeSnapshot?.discountValue ?? (promo?.discountValue || 0);
+
+  // Record historical snapshot idempotently to prevent duplicate records
+  await PromoCodePurchase.findOneAndUpdate(
+    { payment: payment._id },
+    {
+      $set: {
+        promoCode: payment.promoCode,
+        promoCodeString,
+        discountType,
+        discountValue,
+        user: payment.user._id,
+        userName: payment.user.name || 'Student',
+        userEmail: payment.user.email || '',
+        package: pkg?._id || payment.package,
+        packageName: payment.packageSnapshot?.name || pkg?.name || 'Package',
+        originalPrice,
+        discountAmount,
+        finalAmount,
+        transactionId: payment.subscriptionId || String(payment._id),
+        purchaseDate: payment.verifiedAt || new Date(),
+        paymentStatus: 'successful',
+      },
+    },
+    { upsert: true, new: true, setDefaultsOnInsert: true }
+  );
+
+  // Increment promo code usage count atomically on successful activation
+  await PromoCode.findByIdAndUpdate(payment.promoCode, {
+    $inc: { usageCount: 1 },
+  });
+}
+
+await sendPaymentApproved(payment.user.email, payment.user.name, payment.subscriptionId);
+    } else {
+  await sendPaymentRejected(payment.user.email, payment.user.name, rejectionReason);
+}
+
+const updated = await Payment.findById(payment._id)
+  .populate({
+    path: 'user',
+    select: 'name email program academicDetails',
+    populate: { path: 'program', select: 'name code' },
+  })
+  .populate({
+    path: 'package',
+    populate: { path: 'program', select: 'name code' },
+  })
+  .populate('promoCode');
+
+res.json(updated);
+  } catch (err) {
+  next(err);
+}
 };
 
 // Admin refund handling

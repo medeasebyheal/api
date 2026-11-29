@@ -30,7 +30,7 @@ import { normalizeMcqOption } from '../utils/mcqUtils.js';
 import { isTableBasedQuestion, validateAndNormalizeTableQuestion } from '../utils/tableQuestionValidator.js';
 import { parsePaginationParams, buildPaginationResponse, escapeRegex } from '../utils/pagination.js';
 import { normalizeEmail } from '../utils/emailNormalizer.js';
-import { FREE_TRIAL_DURATION_MS } from '../config/freeTrial.js';
+import { FREE_TRIAL_DURATION_MS, parseAcademicYear } from '../config/freeTrial.js';
 import mongoose from 'mongoose';
 import { ensureReviewerAccount } from '../utils/reviewerInit.js';
 
@@ -2429,9 +2429,22 @@ export const listPackagesAdmin = async (req, res, next) => {
     next(err);
   }
 };
+async function resolvePackagePayloadYear(body) {
+  if (!body || body.type !== 'single_module-free' || body.year != null || !Array.isArray(body.moduleIds) || body.moduleIds.length === 0) {
+    return body;
+  }
+  const firstMod = await Module.findById(body.moduleIds[0]).populate('year', 'name order').lean().catch(() => null);
+  const inferred = parseAcademicYear(firstMod?.year);
+  if (inferred != null) {
+    return { ...body, year: inferred };
+  }
+  return body;
+}
+
 export const createPackage = async (req, res, next) => {
   try {
-    const pkg = await Package.create(req.body);
+    const payload = await resolvePackagePayloadYear(req.body);
+    const pkg = await Package.create(payload);
     res.status(201).json(pkg);
   } catch (err) {
     next(err);
@@ -2439,7 +2452,8 @@ export const createPackage = async (req, res, next) => {
 };
 export const updatePackage = async (req, res, next) => {
   try {
-    const pkg = await Package.findByIdAndUpdate(req.params.id, req.body, { new: true });
+    const payload = await resolvePackagePayloadYear(req.body);
+    const pkg = await Package.findByIdAndUpdate(req.params.id, payload, { new: true });
     if (!pkg) return res.status(404).json({ message: 'Package not found' });
     res.json(pkg);
   } catch (err) {
@@ -2897,13 +2911,21 @@ export const activateFreeTrialForAllUsers = async (req, res, next) => {
       role: 'student',
       $or: [{ academicDetails: { $exists: false } }, { academicDetails: null }],
     })
-      .select('_id email')
+      .select('_id email program')
       .lean();
+    const defaultProg =
+      (await Program.findOne({ isDefault: true, deleted: { $ne: true } }).select('_id').lean()) ||
+      (await Program.findOne({ code: 'MBBS', deleted: { $ne: true } }).select('_id').lean());
     let created = 0;
     const expiresAt = new Date(Date.now() + FREE_TRIAL_DURATION_MS);
 
     for (const su of students) {
+      const studentProgId = su.program ? String(su.program) : (defaultProg?._id ? String(defaultProg._id) : null);
       for (const pkg of freePkgs) {
+        const pkgProgId = pkg.program ? String(pkg.program) : (defaultProg?._id ? String(defaultProg._id) : null);
+        if (studentProgId && pkgProgId && studentProgId !== pkgProgId) {
+          continue;
+        }
         // eslint-disable-next-line no-await-in-loop
         const alreadyExists = await UserPackage.exists({
           user: su._id,

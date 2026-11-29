@@ -14,6 +14,7 @@ import {
   updateProfilePicture,
   logout,
   forgotPassword,
+  verifyResetOtp,
   resetPassword,
   pingStreak,
   verifyLogin2FA,
@@ -159,10 +160,20 @@ router.post('/forgot-password', authApiLimiter, [
   body('email').customSanitizer(normalizeEmail).isEmail().withMessage('Valid email required'),
 ], validate, forgotPassword);
 
+router.post('/verify-reset-otp', authApiLimiter, [
+  body('email').customSanitizer(normalizeEmail).isEmail().withMessage('Valid email required'),
+  body('otp').trim().matches(/^\d{6}$/).withMessage('6-digit verification code is required'),
+], validate, verifyResetOtp);
+
 router.post('/reset-password', [
-  body('token').trim().notEmpty().withMessage('Token is required'),
   body('email').customSanitizer(normalizeEmail).isEmail().withMessage('Valid email required'),
   body('password').isLength({ min: 6 }).withMessage('Password must be at least 6 characters'),
+  body().custom((value) => {
+    if (!String(value?.resetToken || '').trim() && !String(value?.token || '').trim()) {
+      throw new Error('Reset token is required');
+    }
+    return true;
+  }),
 ], validate, resetPassword);
 
 router.post(

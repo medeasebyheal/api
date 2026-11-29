@@ -7,11 +7,26 @@ import { create, list, verify, refund } from '../controllers/paymentController.j
 const router = Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
 
+const handleReceiptUpload = (req, res, next) => {
+  upload.single('receipt')(req, res, (err) => {
+    if (err) {
+      if (err instanceof multer.MulterError) {
+        const msg = err.code === 'LIMIT_FILE_SIZE'
+          ? 'Receipt file size must be under 5MB.'
+          : err.message || 'Invalid receipt upload';
+        return res.status(400).json({ message: msg, code: err.code });
+      }
+      return next(err);
+    }
+    next();
+  });
+};
+
 router.post(
   '/',
   auth,
   requireRole('student'),
-  upload.single('receipt'),
+  handleReceiptUpload,
   async (req, res, next) => {
     if (!req.file) return res.status(400).json({ message: 'Receipt file required' });
     try {
@@ -19,6 +34,7 @@ router.post(
       req.file = { url: result.url };
       next();
     } catch (err) {
+      console.error('[Payment Receipt R2 Upload Error]', err?.name, err?.message);
       next(err);
     }
   },

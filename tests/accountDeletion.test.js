@@ -5,6 +5,7 @@ import { User } from '../src/models/User.js';
 import { Session } from '../src/models/Session.js';
 import { OtpVerification } from '../src/models/OtpVerification.js';
 import { PasswordResetToken } from '../src/models/PasswordResetToken.js';
+import { PasswordResetOtp } from '../src/models/PasswordResetOtp.js';
 import { Bookmark } from '../src/models/Bookmark.js';
 import { UserPackage } from '../src/models/UserPackage.js';
 import { Payment } from '../src/models/Payment.js';
@@ -113,6 +114,7 @@ describe('Account Deletion Controller & Policy', () => {
       { model: Session, name: 'Session' },
       { model: OtpVerification, name: 'OtpVerification' },
       { model: PasswordResetToken, name: 'PasswordResetToken' },
+      { model: PasswordResetOtp, name: 'PasswordResetOtp' },
       { model: UserPackage, name: 'UserPackage' },
       { model: Payment, name: 'Payment' },
       { model: Bookmark, name: 'Bookmark' },

@@ -26,6 +26,7 @@ export const checkAppVersion = async (req, res, next) => {
     fullPath.startsWith('/api/contact') ||
     fullPath.includes('/auth/login') ||
     fullPath.includes('/auth/forgot-password') ||
+    fullPath.includes('/auth/verify-reset-otp') ||
     fullPath.includes('/auth/reset-password') ||
     fullPath.includes('/auth/verify-otp') ||
     fullPath.includes('/auth/verify-login-2fa') ||

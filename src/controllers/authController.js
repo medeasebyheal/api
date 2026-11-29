@@ -10,6 +10,7 @@ import { sendRegistrationConfirmation, sendOtpVerification, sendEmail, wrapEmail
 import { uploadBufferToR2, deleteR2Object } from '../config/r2.js';
 import { Session } from '../models/Session.js';
 import { PasswordResetToken } from '../models/PasswordResetToken.js';
+import { PasswordResetOtp } from '../models/PasswordResetOtp.js';
 import { Bookmark } from '../models/Bookmark.js';
 import { CompletedTopic } from '../models/CompletedTopic.js';
 import { ContentVisit } from '../models/ContentVisit.js';
@@ -20,7 +21,7 @@ import { McqReport } from '../models/McqReport.js';
 import { OspeAttempt } from '../models/OspeAttempt.js';
 import { Payment } from '../models/Payment.js';
 import { TopicAttempt } from '../models/TopicAttempt.js';
-import { sendPasswordResetEmail } from '../utils/email.js';
+import { sendPasswordResetEmail, sendPasswordResetOtpEmail } from '../utils/email.js';
 import { getReviewerEmail, getReviewerEmails } from '../utils/access.js';
 import { ensureReviewerAccount } from '../utils/reviewerInit.js';
 import { normalizeEmail, getLegacyDotlessGmailVariant } from '../utils/emailNormalizer.js';
@@ -30,6 +31,7 @@ import {
   parseAcademicYear,
   getUserFreeTrialStatus,
   getEligibleTrialModuleForYear,
+  getEligibleTrialModuleForUser,
 } from '../config/freeTrial.js';
 
 const signToken = (userId, sid, dfp) => {
@@ -200,7 +202,7 @@ export const verifyOtp = async (req, res, next) => {
 
     const deviceContext = extractDeviceContext(req);
     if (deviceContext.deviceId) {
-      await upsertVerifiedDeviceRecord(user, deviceContext).catch(() => {});
+      await upsertVerifiedDeviceRecord(user, deviceContext).catch(() => { });
     }
 
     // Create a device-bound session for the newly registered student
@@ -227,10 +229,14 @@ export const verifyOtp = async (req, res, next) => {
     ]);
 
     const cleanPackages = (packages || []).filter((up) => up && up.package);
+    const uObj = u ? { ...u, packages: cleanPackages } : null;
+    if (uObj) {
+      uObj.eligibleFreeTrial = await getEligibleTrialModuleForUser(uObj).catch(() => null);
+    }
 
     res.status(201).json({
       token,
-      user: { ...u, packages: cleanPackages },
+      user: uObj,
       expiresIn: process.env.JWT_EXPIRES_IN || '7d',
     });
   } catch (err) {
@@ -354,6 +360,7 @@ export const login = async (req, res, next) => {
       const token = signToken(reviewerUser._id, session._id);
       const uObj = reviewerUser.toObject ? reviewerUser.toObject() : { ...reviewerUser };
       delete uObj.password;
+      uObj.eligibleFreeTrial = await getEligibleTrialModuleForUser(uObj).catch(() => null);
 
       return res.json({
         token,
@@ -489,6 +496,7 @@ export const login = async (req, res, next) => {
     const token = signToken(user._id, session._id);
     const uObj = user.toObject ? user.toObject() : user;
     delete uObj.password;
+    uObj.eligibleFreeTrial = await getEligibleTrialModuleForUser(uObj).catch(() => null);
 
     res.json({
       token,
@@ -595,6 +603,7 @@ export const verifyLogin2FA = async (req, res, next) => {
     );
     const uObj = user.toObject ? user.toObject() : user;
     delete uObj.password;
+    uObj.eligibleFreeTrial = await getEligibleTrialModuleForUser(uObj).catch(() => null);
 
     res.json({
       token,
@@ -644,7 +653,7 @@ export const refreshToken = async (req, res, next) => {
     // Enforce maximum session lifetime (30 days)
     const MAX_SESSION_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
     if (session.createdAt && Date.now() - new Date(session.createdAt).getTime() > MAX_SESSION_LIFETIME_MS) {
-      await Session.updateOne({ _id: session._id }, { $set: { valid: false } }).catch(() => {});
+      await Session.updateOne({ _id: session._id }, { $set: { valid: false } }).catch(() => { });
       return res.status(401).json({ code: 'SESSION_EXPIRED', message: 'Session expired. Please log in again.' });
     }
 
@@ -674,12 +683,12 @@ export const refreshToken = async (req, res, next) => {
               lastSeen: new Date(),
             },
           }
-        ).catch(() => {});
+        ).catch(() => { });
       } else {
-        Session.updateOne({ _id: session._id }, { $set: { lastSeen: new Date() } }).catch(() => {});
+        Session.updateOne({ _id: session._id }, { $set: { lastSeen: new Date() } }).catch(() => { });
       }
     } else {
-      Session.updateOne({ _id: session._id }, { $set: { lastSeen: new Date() } }).catch(() => {});
+      Session.updateOne({ _id: session._id }, { $set: { lastSeen: new Date() } }).catch(() => { });
     }
 
     // Fetch user's active packages
@@ -692,6 +701,7 @@ export const refreshToken = async (req, res, next) => {
     const newToken = signToken(user._id, session._id, boundFingerprint);
     const uObj = user.toObject ? user.toObject() : user;
     delete uObj.password;
+    uObj.eligibleFreeTrial = await getEligibleTrialModuleForUser(uObj).catch(() => null);
 
     res.json({
       token: newToken,
@@ -715,10 +725,24 @@ export const logout = async (req, res, next) => {
   }
 };
 
+const PASSWORD_RESET_OTP_MAX_ATTEMPTS = 5;
+
+const hashResetSecret = (value) => crypto.createHash('sha256').update(String(value)).digest('hex');
+
+const safeHexEqual = (a, b) => {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'));
+};
+
 export const forgotPassword = async (req, res, next) => {
   try {
     const email = normalizeEmail(req.body.email);
     if (!email) return res.status(400).json({ message: 'Email is required' });
+
+    const isOtpMode =
+      req.body?.mode === 'otp' ||
+      String(req.headers?.['x-client-platform'] || '').toLowerCase() === 'mobile';
+
     let user = await User.findOne({ email });
     if (!user) {
       const legacyVariant = getLegacyDotlessGmailVariant(email);
@@ -726,20 +750,126 @@ export const forgotPassword = async (req, res, next) => {
         user = await User.findOne({ email: legacyVariant });
       }
     }
+
     if (!user) {
-      // respond with success to avoid exposing registered emails
-      return res.json({ message: 'If this email exists, a password reset link has been sent' });
+      return res.json({
+        message: isOtpMode
+          ? 'If this email is registered, a 6-digit verification code has been sent.'
+          : 'If this email exists, a password reset link has been sent',
+      });
     }
-    // generate token
+
+    if (isOtpMode) {
+      // Invalidate any previously generated OTPs for this user/email
+      await PasswordResetOtp.deleteMany({ $or: [{ user: user._id }, { email: user.email }, { email }] });
+
+      const otp = crypto.randomInt(100000, 1000000).toString();
+      const otpHash = hashResetSecret(otp);
+      const ttlMinutes = Number(process.env.PASSWORD_RESET_OTP_EXPIRES_MINUTES || 5);
+      const expiresAt = new Date(Date.now() + ttlMinutes * 60 * 1000);
+
+      await PasswordResetOtp.create({
+        user: user._id,
+        email: normalizeEmail(user.email),
+        otpHash,
+        expiresAt,
+      });
+
+      const sendResult = await sendPasswordResetOtpEmail(user.email, otp, user.name).catch((err) => ({
+        sent: false,
+        error: err?.message || 'send failed',
+      }));
+
+      return res.json({
+        message: 'If this email is registered, a 6-digit verification code has been sent.',
+        sent: Boolean(sendResult?.sent),
+      });
+    }
+
+    // Legacy web token-link flow
     const token = crypto.randomBytes(32).toString('hex');
-    const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+    const tokenHash = hashResetSecret(token);
     const expiresAt = new Date(Date.now() + (Number(process.env.PASSWORD_RESET_EXPIRES_MINUTES || 60) * 60 * 1000));
     await PasswordResetToken.create({ user: user._id, tokenHash, expiresAt });
-    const sendResult = await sendPasswordResetEmail(user.email, token, user.name).catch((err) => {
-
-      return { sent: false, error: err?.message || 'send failed' };
-    });
+    const sendResult = await sendPasswordResetEmail(user.email, token, user.name).catch((err) => ({
+      sent: false,
+      error: err?.message || 'send failed',
+    }));
     res.json({ message: 'If this email exists, a password reset link has been sent', sent: Boolean(sendResult?.sent) });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const verifyResetOtp = async (req, res, next) => {
+  try {
+    const email = normalizeEmail(req.body?.email);
+    const otp = String(req.body?.otp || '').trim();
+    if (!email || !/^\d{6}$/.test(otp)) {
+      return res.status(400).json({
+        code: 'INVALID_INPUT',
+        message: 'Valid email and 6-digit verification code are required.',
+      });
+    }
+
+    const legacyVariant = getLegacyDotlessGmailVariant(email);
+    const emailFilter = legacyVariant ? { $in: [email, legacyVariant] } : email;
+
+    const record = await PasswordResetOtp.findOne({
+      email: emailFilter,
+      used: false,
+      expiresAt: { $gt: new Date() },
+    }).sort({ createdAt: -1 });
+
+    if (!record) {
+      return res.status(400).json({
+        code: 'INVALID_OR_EXPIRED_OTP',
+        message: 'Invalid or expired verification code.',
+      });
+    }
+
+    if (record.attempts >= PASSWORD_RESET_OTP_MAX_ATTEMPTS) {
+      record.used = true;
+      await record.save();
+      return res.status(429).json({
+        code: 'OTP_ATTEMPTS_EXCEEDED',
+        message: 'Too many incorrect attempts. Please request a new verification code.',
+      });
+    }
+
+    const providedHash = hashResetSecret(otp);
+    if (!safeHexEqual(record.otpHash, providedHash)) {
+      record.attempts += 1;
+      if (record.attempts >= PASSWORD_RESET_OTP_MAX_ATTEMPTS) {
+        record.used = true;
+      }
+      await record.save();
+
+      if (record.attempts >= PASSWORD_RESET_OTP_MAX_ATTEMPTS) {
+        return res.status(429).json({
+          code: 'OTP_ATTEMPTS_EXCEEDED',
+          message: 'Too many incorrect attempts. Please request a new verification code.',
+        });
+      }
+
+      return res.status(400).json({
+        code: 'INVALID_OR_EXPIRED_OTP',
+        message: 'Invalid or expired verification code.',
+      });
+    }
+
+    const resetToken = crypto.randomBytes(32).toString('hex');
+    record.verified = true;
+    record.resetTokenHash = hashResetSecret(resetToken);
+    // Allow 10 minutes to complete the new password form after OTP verification
+    record.expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+    await record.save();
+
+    return res.json({
+      verified: true,
+      resetToken,
+      message: 'Verification code confirmed.',
+    });
   } catch (err) {
     next(err);
   }
@@ -747,10 +877,53 @@ export const forgotPassword = async (req, res, next) => {
 
 export const resetPassword = async (req, res, next) => {
   try {
-    const { token, password } = req.body;
+    const { token, resetToken, password } = req.body;
     const email = normalizeEmail(req.body.email);
+
+    if (resetToken) {
+      if (!email || !password) {
+        return res.status(400).json({ message: 'Email, reset token, and new password are required' });
+      }
+      const legacyVariant = getLegacyDotlessGmailVariant(email);
+      const emailFilter = legacyVariant ? { $in: [email, legacyVariant] } : email;
+      const resetTokenHash = hashResetSecret(resetToken);
+
+      const record = await PasswordResetOtp.findOne({
+        email: emailFilter,
+        resetTokenHash,
+        verified: true,
+        used: false,
+        expiresAt: { $gt: new Date() },
+      });
+
+      if (!record) {
+        return res.status(400).json({
+          code: 'INVALID_OR_EXPIRED_RESET_TOKEN',
+          message: 'Invalid or expired reset session. Please request a new verification code.',
+        });
+      }
+
+      const user = await User.findById(record.user).select('+password');
+      if (!user) return res.status(400).json({ message: 'Invalid or expired reset session.' });
+
+      user.password = password;
+      if (user.email !== email && legacyVariant && normalizeEmail(user.email) === legacyVariant) {
+        user.email = email;
+      }
+      await user.save();
+
+      // Invalidate this OTP/resetToken and any other pending reset records for this user
+      record.used = true;
+      await record.save();
+      await PasswordResetOtp.deleteMany({ user: user._id }).catch(() => { });
+      await Session.updateMany({ user: user._id }, { valid: false }).catch(() => { });
+
+      return res.json({ message: 'Password reset successful' });
+    }
+
+    // Legacy web token-link flow
     if (!token || !email || !password) return res.status(400).json({ message: 'Token, email and new password are required' });
-    const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+    const tokenHash = hashResetSecret(token);
     const record = await PasswordResetToken.findOne({ tokenHash, used: false, expiresAt: { $gt: new Date() } }).populate('user');
 
     const recordUserEmail = record?.user ? normalizeEmail(record.user.email) : '';
@@ -784,7 +957,7 @@ export const me = async (req, res, next) => {
       .lean();
     const cleanPackages = (packages || []).filter((up) => up && up.package);
     const userObj = { ...(req.user.toObject ? req.user.toObject() : req.user), packages: cleanPackages };
-    userObj.eligibleFreeTrial = getEligibleTrialModuleForYear(userObj.academicDetails?.year);
+    userObj.eligibleFreeTrial = await getEligibleTrialModuleForUser(userObj);
     // Always return fresh user data for /me to avoid 304 Not Modified for critical endpoints
     // and prevent stale cached responses in clients.
     res.setHeader('Cache-Control', 'no-store, max-age=0');
@@ -797,7 +970,7 @@ export const me = async (req, res, next) => {
 export const pingStreak = async (req, res, next) => {
   try {
     const userId = req.user._id;
-    const user = await User.findById(userId);
+    const user = await User.findById(userId).populate('program', 'name code durationYears');
     if (!user) return res.status(404).json({ message: 'User not found' });
 
     const todayUTC = new Date();
@@ -833,7 +1006,7 @@ export const pingStreak = async (req, res, next) => {
     // Re-read only the fields we need from the saved user instead of a second findById
     const uObj = user.toObject();
     delete uObj.password;
-    uObj.eligibleFreeTrial = getEligibleTrialModuleForYear(uObj.academicDetails?.year);
+    uObj.eligibleFreeTrial = await getEligibleTrialModuleForUser(uObj);
     res.json({
       message: 'Streak updated',
       studyStreakDays: uObj.studyStreakDays || 0,
@@ -888,7 +1061,7 @@ export const updateProfile = async (req, res, next) => {
 
     const packages = await UserPackage.find({ user: user._id, status: 'active' }).populate('package').lean();
     const userObj = { ...(user.toObject ? user.toObject() : user), packages };
-    userObj.eligibleFreeTrial = getEligibleTrialModuleForYear(userObj.academicDetails?.year);
+    userObj.eligibleFreeTrial = await getEligibleTrialModuleForUser(userObj);
     res.json({ user: userObj });
   } catch (err) {
     next(err);
@@ -905,6 +1078,7 @@ export const activateFreeTrial = async (req, res, next) => {
     res.json({
       message: 'Free trial processed',
       academicYear: result.academicYear,
+      programCode: result.programCode,
       alreadyActive: Boolean(result.alreadyActive),
       trialPackages: result.trialPackages,
       packages,
@@ -1060,6 +1234,7 @@ export const deleteAccount = async (req, res, next) => {
       Session.deleteMany({ user: userId }),
       OtpVerification.deleteMany({ email: user.email }),
       PasswordResetToken.deleteMany({ user: userId }),
+      PasswordResetOtp.deleteMany({ user: userId }),
       UserPackage.deleteMany({ user: userId }),
       Payment.deleteMany({ user: userId }),
       Bookmark.deleteMany({ user: userId }),

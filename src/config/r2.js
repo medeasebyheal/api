@@ -11,9 +11,9 @@ import {
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
 export const isR2Configured = () => {
-  const accountId = process.env.R2_ACCOUNT_ID;
-  const accessKeyId = process.env.R2_ACCESS_KEY_ID;
-  const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY;
+  const accountId = (process.env.R2_ACCOUNT_ID || '').trim();
+  const accessKeyId = (process.env.R2_ACCESS_KEY_ID || '').trim();
+  const secretAccessKey = (process.env.R2_SECRET_ACCESS_KEY || '').trim();
   return Boolean(accountId && accessKeyId && secretAccessKey);
 };
 
@@ -24,10 +24,11 @@ export const getDevUploadPath = (key) => {
 };
 
 const getR2Config = () => {
-  const accountId = process.env.R2_ACCOUNT_ID;
-  const accessKeyId = process.env.R2_ACCESS_KEY_ID;
-  const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY;
-  const bucketName = process.env.R2_BUCKET_NAME || 'medease';
+  const accountId = (process.env.R2_ACCOUNT_ID || '').trim();
+  const accessKeyId = (process.env.R2_ACCESS_KEY_ID || '').trim();
+  const secretAccessKey = (process.env.R2_SECRET_ACCESS_KEY || '').trim();
+  const bucketName = (process.env.R2_BUCKET_NAME || 'medease').trim();
+  const rawEndpoint = (process.env.R2_ENDPOINT || '').trim();
 
   if (!accountId || !accessKeyId || !secretAccessKey) {
     console.warn('⚠️ Cloudflare R2 credentials incomplete in environment variables (using local storage fallback if dev)');
@@ -38,7 +39,7 @@ const getR2Config = () => {
     accessKeyId,
     secretAccessKey,
     bucketName,
-    endpoint: process.env.R2_ENDPOINT || `https://${accountId}.r2.cloudflarestorage.com`,
+    endpoint: rawEndpoint || `https://${accountId}.r2.cloudflarestorage.com`,
   };
 };
 
