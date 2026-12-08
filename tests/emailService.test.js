@@ -524,6 +524,26 @@ test('Brevo Primary with Resend Fallback Email Service Test Suite', async (t) =>
     assert.equal(result2.duplicatePrevented, true);
   });
 
+  await t.test('Password reset links always use the canonical web app URL', async () => {
+    process.env.BREVO_API_KEY = 'xkeysib_test_key_456';
+    process.env.CLIENT_URL = 'https://medease-qa.vercel.app';
+
+    let capturedBrevoPayload = null;
+    globalThis.fetch = async (_url, options) => {
+      capturedBrevoPayload = JSON.parse(options.body);
+      return new Response(JSON.stringify({ messageId: '<brevo_reset_link_test>' }), {
+        status: 201,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+
+    await sendPasswordResetEmail('student+test@example.com', 'token-abc', 'Test User');
+
+    const resetUrl = 'https://medeasebyheal.com/reset-password?token=token-abc&email=student%2Btest%40example.com';
+    assert.ok(capturedBrevoPayload.htmlContent.includes(`href="${resetUrl}"`));
+    assert.ok(capturedBrevoPayload.textContent.includes(resetUrl));
+  });
+
   await t.test('12. Existing email workflows inherit Brevo Primary and Resend Fallback automatically', async () => {
     process.env.BREVO_API_KEY = 'xkeysib_test_key_456';
     process.env.RESEND_API_KEY = 're_test_key_123';

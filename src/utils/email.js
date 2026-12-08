@@ -878,7 +878,7 @@ export async function sendAccountVerified(email, name, options = {}) {
 
 export async function sendPasswordResetEmail(email, token, name, options = {}) {
   const safeName = escapeHtml(name || '');
-  const resetUrl = `${process.env.CLIENT_URL || 'http://localhost:5173'}/reset-password?token=${encodeURIComponent(token)}&email=${encodeURIComponent(email)}`;
+  const resetUrl = `https://medeasebyheal.com/reset-password?token=${encodeURIComponent(token)}&email=${encodeURIComponent(email)}`;
   return sendEmail({
     to: email,
     subject: 'MEDEASE – Reset your password',
