@@ -119,51 +119,6 @@ export function parseAndValidateMcqAssessment(rawText, mcq) {
   };
 }
 
-export function parseAndValidateMcqAssessmentBatch(rawText, mcqs) {
-  const match = String(rawText || '').match(/\{[\s\S]*\}/);
-  if (!match) throw new Error('AI response did not contain a JSON object');
-  const parsed = JSON.parse(match[0]);
-  if (!Array.isArray(parsed.results)) {
-    throw new Error('AI batch response must contain a results array');
-  }
-
-  const expectedIds = new Set(mcqs.map((mcq) => String(mcq._id)));
-  const responsesById = new Map();
-  const duplicateIds = new Set();
-  for (const result of parsed.results) {
-    const id = typeof result?.id === 'string' ? result.id : '';
-    if (!expectedIds.has(id)) continue;
-    if (responsesById.has(id)) duplicateIds.add(id);
-    else responsesById.set(id, result);
-  }
-
-  const assessments = new Map();
-  const failures = new Map();
-  for (const mcq of mcqs) {
-    const id = String(mcq._id);
-    if (duplicateIds.has(id)) {
-      failures.set(id, 'AI returned multiple assessments for this MCQ');
-      continue;
-    }
-
-    const response = responsesById.get(id);
-    if (!response) {
-      failures.set(id, 'AI batch response did not include this MCQ');
-      continue;
-    }
-
-    try {
-      assessments.set(id, parseAndValidateMcqAssessment(
-        JSON.stringify(response),
-        { ...mcq, correctIndex: mcq.correctIndex ?? mcq.originalCorrectIndex }
-      ));
-    } catch (error) {
-      failures.set(id, error?.message || 'AI returned an invalid assessment');
-    }
-  }
-  return { assessments, failures };
-}
-
 export function compareMcqSources(left, right) {
   const leftDate = left.createdAt ? new Date(left.createdAt).getTime() : Number.NEGATIVE_INFINITY;
   const rightDate = right.createdAt ? new Date(right.createdAt).getTime() : Number.NEGATIVE_INFINITY;
