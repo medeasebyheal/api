@@ -7,6 +7,7 @@ import * as admin from '../controllers/adminContentController.js';
 import * as analytics from '../controllers/adminAnalyticsController.js';
 import * as migration from '../controllers/adminMigrationController.js';
 import * as security from '../controllers/adminSecurityController.js';
+import * as mcqAiVerification from '../controllers/adminMcqAiVerificationController.js';
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
 const uploadPdf = multer({ storage: multer.memoryStorage(), limits: { fileSize: 105 * 1024 * 1024 } });
@@ -40,6 +41,14 @@ router.get('/analytics/most-failed', analytics.getMostFailedMcqs);
 router.get('/analytics/revenue', analytics.getRevenueStats);
 router.get('/gemini-usage', admin.getGeminiUsage);
 router.get('/gemini-usage/logs', admin.getGeminiUsageLogs);
+router.get('/ai-mcq-checking/summary', mcqAiVerification.getSummary);
+router.get('/ai-mcq-checking/results', mcqAiVerification.getResults);
+router.get('/ai-mcq-checking/results/:referenceId', mcqAiVerification.getResultDetail);
+router.post('/ai-mcq-checking/start', mcqAiVerification.start);
+router.post('/ai-mcq-checking/pause', mcqAiVerification.pause);
+router.post('/ai-mcq-checking/resume', mcqAiVerification.resume);
+router.post('/ai-mcq-checking/retry-failed', mcqAiVerification.retryFailed);
+router.post('/ai-mcq-checking/run-batch', mcqAiVerification.runBatch);
 
 router.get('/admins', requireRole('superadmin'), admin.listAdmins);
 router.post('/admins', requireRole('superadmin'), admin.createAdminUser);

@@ -1,38 +1,26 @@
-# Deploy backend on Vercel
+# Deploy backend on Render
 
-## 1. Push the API to a Git repo
+## 1. Create a Render Web Service
 
-From the repo root (e.g. `medease`), the API lives in the `api` folder.
+- Connect the Git repository containing MedEase.
+- Set the service root directory to `api`.
+- Use `npm install` as the build command and `npm start` as the start command.
 
-## 2. Import project in Vercel
+## 2. Configure environment variables
 
-- Go to [vercel.com](https://vercel.com) → Add New → Project.
-- Import your Git repository.
-- Set **Root Directory** to `api` (so Vercel uses the `api` folder as the project root).
-- Leave **Framework Preset** as Other (or Node.js).
-
-## 3. Environment variables
-
-In the Vercel project: **Settings → Environment Variables**. Add the same variables you use locally, for example:
+Add the backend's required environment variables in Render, for example:
 
 | Variable | Required | Notes |
 |----------|----------|--------|
 | `MONGODB_URI` | Yes | MongoDB connection string (e.g. Atlas) |
 | `JWT_SECRET` | Yes | Secret for signing JWTs |
-| `CLIENT_URL` | Yes | Frontend URL (e.g. `https://your-app.vercel.app`) |
+| `CLIENT_URL` | Yes | Frontend URL hosted on Cloudflare |
 | `GMAIL_USER` | No | For sending emails |
 | `GMAIL_APP_PASSWORD` | No | Gmail app password |
 | `SUPER_ADMIN_SECRET` | No | Only if using create-admin API |
 | `R2_*` | Yes | Cloudflare R2 storage credentials (R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME, R2_PUBLIC_HOST) |
 
-## 4. Deploy
-
-- Click **Deploy**. Vercel will run `npm install` and use `index.js` as the serverless entry.
-- Your API will be at `https://<project-name>.vercel.app/api/auth/...`, `.../api/packages`, etc.
-
-## 5. Frontend
-
-Point the frontend API base URL to your Vercel backend, e.g. `https://<project-name>.vercel.app`.
+Render provides the `PORT` environment variable. The API binds to `0.0.0.0` and starts with `npm start`.
 
 ## Data migration: One Shot Lectures (topic → subject)
 
@@ -40,6 +28,9 @@ If you had existing One Shot Lecture documents when moving this feature from top
 
 ## Notes
 
-- The Express app runs as a single serverless function; all routes are handled by it.
-- Cold starts may add latency for the first request after idle.
-- For file uploads (e.g. multer), consider size limits and Vercel’s serverless constraints (e.g. 4.5 MB request body on the Hobby plan).
+- Point the frontend's API domain to the Render service.
+- The frontend can remain hosted on Cloudflare Pages; no backend Cron Trigger is needed.
+
+## AI MCQ verification background processing
+
+The admin verification screen controls a persistent MongoDB job and processes batches while the screen is open. Progress is saved and can be resumed later. There is no scheduled or Cron-based background runner; configure the AI provider key (`OPENAI_API_KEY` or a `GEMINI_API_KEY` value) in Render.

@@ -2,7 +2,7 @@ process.env.CLOUDFLARE_WORKER = '1';
 
 import http from 'node:http';
 import { httpServerHandler } from 'cloudflare:node';
-import app, { isOriginAllowed } from './index.js';
+import app, { CORS_ALLOWED_HEADERS, CORS_ALLOWED_METHODS, isOriginAllowed } from './index.js';
 import { disconnectDB } from './config/db.js';
 
 const server = http.createServer(app);

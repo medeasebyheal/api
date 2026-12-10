@@ -29,6 +29,7 @@ const proffMcqSchema = new mongoose.Schema(
 
 proffMcqSchema.index({ proffYear: 1, proffPaper: 1 });
 proffMcqSchema.index({ proffYear: 1, proffSubject: 1 });
+proffMcqSchema.index({ createdAt: 1, _id: 1 });
 softDelete(proffMcqSchema);
 
 export const ProffMcq = mongoose.model('ProffMcq', proffMcqSchema);

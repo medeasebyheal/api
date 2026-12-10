@@ -31,5 +31,6 @@ mcqSchema.index({ topic: 1, mcqSet: 1 });
 mcqSchema.index({ topic: 1 });
 mcqSchema.index({ subject: 1, mcqSet: 1 });
 mcqSchema.index({ subject: 1 });
+mcqSchema.index({ createdAt: 1, _id: 1 });
 
 export const Mcq = mongoose.model('Mcq', mcqSchema);
