@@ -6,6 +6,7 @@ import {
   getMcqAiVerificationDetail,
   getMcqAiVerificationSummary,
   listMcqAiVerificationResults,
+  markCurrentMcqAiVerificationBatchReviewed,
   markMcqAiVerificationReviewed,
   pauseMcqAiVerification,
   retryCurrentMcqAiVerificationBatch,
@@ -52,6 +53,14 @@ export async function markReviewed(req, res, next) {
       return res.status(400).json({ message: 'Invalid MCQ verification ID' });
     }
     res.json(await markMcqAiVerificationReviewed(req.params.verificationId));
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function markCurrentBatchReviewed(_req, res, next) {
+  try {
+    res.json(await markCurrentMcqAiVerificationBatchReviewed());
   } catch (error) {
     next(error);
   }

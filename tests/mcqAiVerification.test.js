@@ -5,6 +5,7 @@ import {
   getMcqFingerprint,
   getMcqSourceContext,
   parseAndValidateMcqAssessment,
+  parseAndValidateMcqAssessmentBatch,
 } from '../src/utils/mcqAiVerification.js';
 
 const baseMcq = {
@@ -60,6 +61,50 @@ test('assessment categorization compares the independent answer with the stored 
   assert.equal(incorrect.suggestedCorrectIndex, 1);
   assert.equal(incorrect.suggestedAnswer, 'Another answer');
   assert.deepEqual(incorrect.improvements, ['Clarify the stem.']);
+});
+
+test('batch assessments map by MCQ ID and preserve valid results when another response is missing', () => {
+  const mcqs = [
+    { ...baseMcq, _id: 'mcq-a', originalCorrectIndex: 0 },
+    { ...baseMcq, _id: 'mcq-b', originalCorrectIndex: 0 },
+  ];
+  const result = parseAndValidateMcqAssessmentBatch(JSON.stringify({
+    results: [
+      {
+        id: 'mcq-b',
+        category: 'incorrect',
+        confidence: 92,
+        correctIndex: 1,
+        reasoning: 'The second option is independently supported.',
+        improvements: [],
+      },
+      {
+        id: 'mcq-a',
+        category: 'correct',
+        confidence: 97,
+        correctIndex: 0,
+        reasoning: 'The first option is supported.',
+        improvements: [],
+      },
+    ],
+  }), mcqs);
+
+  assert.equal(result.assessments.get('mcq-a').category, 'correct');
+  assert.equal(result.assessments.get('mcq-b').category, 'incorrect');
+  assert.equal(result.failures.size, 0);
+
+  const incomplete = parseAndValidateMcqAssessmentBatch(JSON.stringify({
+    results: [{
+      id: 'mcq-b',
+      category: 'correct',
+      confidence: 97,
+      correctIndex: 0,
+      reasoning: 'The first option is supported.',
+      improvements: [],
+    }],
+  }), mcqs);
+  assert.equal(incomplete.assessments.has('mcq-b'), true);
+  assert.equal(incomplete.failures.get('mcq-a'), 'AI batch response did not include this MCQ');
 });
 
 test('ambiguous and malformed assessments are not treated as successful verification', () => {

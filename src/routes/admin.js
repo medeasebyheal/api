@@ -48,6 +48,7 @@ router.get('/ai-mcq-checking/results/:referenceId', mcqAiVerification.getResultD
 router.post('/ai-mcq-checking/fetch-next', mcqAiVerification.fetchNextBatch);
 router.post('/ai-mcq-checking/assess-current', mcqAiVerification.assessCurrentBatch);
 router.post('/ai-mcq-checking/retry-current', mcqAiVerification.retryCurrentBatch);
+router.post('/ai-mcq-checking/mark-current-reviewed', mcqAiVerification.markCurrentBatchReviewed);
 router.post('/ai-mcq-checking/mark-reviewed/:verificationId', mcqAiVerification.markReviewed);
 router.post('/ai-mcq-checking/start', mcqAiVerification.start);
 router.post('/ai-mcq-checking/pause', mcqAiVerification.pause);
