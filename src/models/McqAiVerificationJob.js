@@ -21,6 +21,17 @@ const mcqAiVerificationJobSchema = new mongoose.Schema(
     scannedMcqs: { type: Number, default: 0 },
     batchNumber: { type: Number, default: 0 },
     currentBatchProcessed: { type: Number, default: 0 },
+    currentBatchVerificationIds: {
+      type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'McqAiVerification' }],
+      default: [],
+    },
+    reviewBatchState: {
+      type: String,
+      enum: ['empty', 'fetching', 'fetched', 'assessing', 'ready_for_review', 'complete'],
+      default: 'empty',
+    },
+    reviewBatchNumber: { type: Number, default: 0 },
+    reviewBatchFetchedAt: { type: Date, default: null },
     lastBatchAt: { type: Date, default: null },
     lockToken: { type: String, default: '' },
     leaseUntil: { type: Date, default: null },

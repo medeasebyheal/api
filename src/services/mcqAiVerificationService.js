@@ -24,6 +24,8 @@ const SOURCE_MODELS = [
 ];
 const MAX_SOURCE_BATCH_SIZE = 50;
 const MAX_AI_BATCH_SIZE = 5;
+const REVIEW_BATCH_SIZE = 50;
+const MAX_SOURCE_PAGES_PER_FETCH = 20;
 const AI_CONCURRENCY = 2;
 const JOB_LEASE_MS = 5 * 60 * 1000;
 const VERIFICATION_LEASE_MS = 2 * 60 * 1000;
@@ -292,7 +294,12 @@ async function registerSourceBatch(rows) {
     },
   })));
 
-  return fingerprints.length;
+  return {
+    unique: fingerprints.length,
+    verificationIds: fingerprints
+      .map((fingerprint) => verificationByFingerprint.get(fingerprint)?._id)
+      .filter(Boolean),
+  };
 }
 
 async function scanNextSourceBatch(job) {
@@ -319,10 +326,15 @@ async function scanNextSourceBatch(job) {
       { _id: 'global' },
       { $set: { ...cursors, ...(allExhausted ? { phase: 'verifying' } : {}) }, currentBatchProcessed: 0 }
     );
-    return { phase: allExhausted ? 'verifying' : 'discovering', scanned: 0, unique: 0 };
+    return {
+      phase: allExhausted ? 'verifying' : 'discovering',
+      scanned: 0,
+      unique: 0,
+      verificationIds: [],
+    };
   }
 
-  const unique = await registerSourceBatch(rows);
+  const { unique, verificationIds } = await registerSourceBatch(rows);
   for (const row of rows) {
     const source = SOURCE_MODELS.find((item) => item.name === row.modelName);
     cursors[source.cursorField] = {
@@ -344,7 +356,7 @@ async function scanNextSourceBatch(job) {
     },
     { upsert: true }
   );
-  return { phase: 'discovering', scanned: rows.length, unique };
+  return { phase: 'discovering', scanned: rows.length, unique, verificationIds };
 }
 
 async function processVerification(verification) {
@@ -521,6 +533,317 @@ async function verifyNextBatch() {
   };
 }
 
+function reviewConflict(message) {
+  const error = new Error(message);
+  error.status = 409;
+  return error;
+}
+
+async function withReviewJobLock(operation) {
+  await getOrCreateJob();
+  const lockToken = randomUUID();
+  const now = new Date();
+  const lockedJob = await McqAiVerificationJob.findOneAndUpdate(
+    {
+      _id: 'global',
+      $or: [{ leaseUntil: null }, { leaseUntil: { $lte: now } }],
+    },
+    { $set: { lockToken, leaseUntil: new Date(Date.now() + JOB_LEASE_MS) } },
+    { new: true }
+  );
+  if (!lockedJob) return { ...(await getCurrentMcqAiVerificationBatch()), busy: true };
+
+  try {
+    return await operation(lockedJob);
+  } finally {
+    await McqAiVerificationJob.updateOne(
+      { _id: 'global', lockToken },
+      { $set: { lockToken: '', leaseUntil: null } }
+    );
+  }
+}
+
+async function getReviewableVerificationIds(candidateIds, limit = REVIEW_BATCH_SIZE) {
+  if (!candidateIds.length) return [];
+  const now = new Date();
+  const candidates = await McqAiVerification.find({
+    _id: { $in: candidateIds },
+    reviewedAt: null,
+    $or: [
+      { status: { $in: ['pending', 'failed', 'checked'] } },
+      { status: 'processing', leaseUntil: { $lte: now } },
+    ],
+  }).select('_id').lean();
+  const eligible = new Set(candidates.map((item) => String(item._id)));
+  const referencedIds = await McqAiVerificationReference.distinct('verification', {
+    verification: { $in: candidateIds },
+  });
+  const hasReferences = new Set(referencedIds.map(String));
+  return candidateIds
+    .filter((id) => eligible.has(String(id)) && hasReferences.has(String(id)))
+    .slice(0, limit);
+}
+
+async function currentBatchPayload(job) {
+  const verificationIds = (job.currentBatchVerificationIds || []).map((id) => id._id || id);
+  const verifications = verificationIds.length
+    ? await McqAiVerification.find({ _id: { $in: verificationIds } }).lean()
+    : [];
+
+  let references = [];
+  if (verificationIds.length) {
+    const selectedReferences = await McqAiVerificationReference.aggregate([
+      { $match: { verification: { $in: verificationIds } } },
+      { $sort: { isDuplicate: 1, createdAt: 1, _id: 1 } },
+      { $group: { _id: '$verification', referenceId: { $first: '$_id' } } },
+    ]);
+    const referenceIds = selectedReferences.map((item) => item.referenceId);
+    if (referenceIds.length) {
+      references = await populateMcqReferenceLocations(
+        McqAiVerificationReference.find({ _id: { $in: referenceIds } }).populate('verification')
+      ).lean();
+    }
+  }
+  const referenceByVerificationId = new Map(
+    references.map((item) => [String(item.verification?._id || item.verification), item])
+  );
+  const items = verificationIds
+    .map((id) => referenceByVerificationId.get(String(id)))
+    .filter(Boolean);
+  const reviewedCount = verifications.filter((item) => item.reviewedAt).length;
+  const processedCount = verifications.filter((item) => item.status === 'checked' || item.status === 'failed').length;
+  const failedCount = verifications.filter((item) => item.status === 'failed').length;
+  const noMore = !verificationIds.length && Boolean(job.mcqCursor?.exhausted) &&
+    Boolean(job.proffMcqCursor?.exhausted);
+
+  return {
+    batch: {
+      number: job.reviewBatchNumber || 0,
+      status: job.reviewBatchState || 'empty',
+      size: verificationIds.length,
+      reviewedCount,
+      processedCount,
+      failedCount,
+      items,
+    },
+    noMore,
+  };
+}
+
+export async function getCurrentMcqAiVerificationBatch() {
+  return currentBatchPayload(await getOrCreateJob());
+}
+
+export async function fetchNextMcqAiVerificationBatch() {
+  return withReviewJobLock(async () => {
+    let job = await getOrCreateJob();
+    const state = job.reviewBatchState || 'empty';
+    const currentIds = (job.currentBatchVerificationIds || []).map((id) => id._id || id);
+    const continuingFetch = state === 'fetching';
+    if (currentIds.length && !['empty', 'complete', 'fetching'].includes(state)) {
+      return currentBatchPayload(job);
+    }
+
+    let activeIds = currentIds;
+    if (!continuingFetch) {
+      const mcqCursor = job.mcqCursor?.toObject?.() || job.mcqCursor || {};
+      const proffMcqCursor = job.proffMcqCursor?.toObject?.() || job.proffMcqCursor || {};
+      await McqAiVerificationJob.updateOne(
+        { _id: 'global' },
+        {
+          $set: {
+            currentBatchVerificationIds: [],
+            currentBatchProcessed: 0,
+            reviewBatchState: 'fetching',
+            reviewBatchFetchedAt: new Date(),
+            ...(mcqCursor.exhausted && proffMcqCursor.exhausted
+              ? {
+                  phase: 'discovering',
+                  mcqCursor: { ...mcqCursor, exhausted: false },
+                  proffMcqCursor: { ...proffMcqCursor, exhausted: false },
+                }
+              : {}),
+          },
+          $inc: { reviewBatchNumber: 1 },
+        }
+      );
+      job = await getOrCreateJob();
+      const existingCandidates = await McqAiVerification.find({
+        reviewedAt: null,
+        $or: [
+          { status: { $in: ['pending', 'failed', 'checked'] } },
+          { status: 'processing', leaseUntil: { $lte: new Date() } },
+        ],
+      }).sort({ sourceCreatedAt: 1, sourceMcqId: 1, _id: 1 })
+        .limit(REVIEW_BATCH_SIZE).select('_id').lean();
+      activeIds = await getReviewableVerificationIds(existingCandidates.map((item) => item._id));
+      await McqAiVerificationJob.updateOne(
+        { _id: 'global' },
+        { $set: { currentBatchVerificationIds: activeIds } }
+      );
+    } else if (activeIds.length < REVIEW_BATCH_SIZE) {
+      const existingCandidates = await McqAiVerification.find({
+        reviewedAt: null,
+        $or: [
+          { status: { $in: ['pending', 'failed', 'checked'] } },
+          { status: 'processing', leaseUntil: { $lte: new Date() } },
+        ],
+      }).sort({ sourceCreatedAt: 1, sourceMcqId: 1, _id: 1 })
+        .limit(REVIEW_BATCH_SIZE).select('_id').lean();
+      const recoveredIds = await getReviewableVerificationIds(existingCandidates.map((item) => item._id));
+      const currentSet = new Set(activeIds.map(String));
+      const recovered = recoveredIds.filter((id) => !currentSet.has(String(id)));
+      activeIds = activeIds.concat(recovered).slice(0, REVIEW_BATCH_SIZE);
+      await McqAiVerificationJob.updateOne(
+        { _id: 'global' },
+        { $set: { currentBatchVerificationIds: activeIds } }
+      );
+    }
+
+    let pagesScanned = 0;
+    while (activeIds.length < REVIEW_BATCH_SIZE && pagesScanned < MAX_SOURCE_PAGES_PER_FETCH) {
+      job = await getOrCreateJob();
+      const scan = await scanNextSourceBatch(job);
+      pagesScanned++;
+      if (scan.verificationIds.length) {
+        const remainingIds = await getReviewableVerificationIds(
+          scan.verificationIds,
+          REVIEW_BATCH_SIZE - activeIds.length
+        );
+        const currentSet = new Set(activeIds.map(String));
+        activeIds = activeIds.concat(remainingIds.filter((id) => !currentSet.has(String(id))));
+        await McqAiVerificationJob.updateOne(
+          { _id: 'global' },
+          { $set: { currentBatchVerificationIds: activeIds } }
+        );
+      }
+      if (!scan.scanned && job.mcqCursor?.exhausted && job.proffMcqCursor?.exhausted) break;
+    }
+
+    job = await getOrCreateJob();
+    const exhausted = Boolean(job.mcqCursor?.exhausted) && Boolean(job.proffMcqCursor?.exhausted);
+    const nextState = activeIds.length
+      ? activeIds.length < REVIEW_BATCH_SIZE && !exhausted ? 'fetching' : 'fetched'
+      : exhausted ? 'empty' : 'fetching';
+    await McqAiVerificationJob.updateOne(
+      { _id: 'global' },
+      { $set: { reviewBatchState: nextState } }
+    );
+    return {
+      ...(await currentBatchPayload(await getOrCreateJob())),
+      noMore: !activeIds.length && exhausted,
+      fetchingMore: nextState === 'fetching',
+    };
+  });
+}
+
+export async function assessCurrentMcqAiVerificationBatch() {
+  return withReviewJobLock(async () => {
+    let job = await getOrCreateJob();
+    const verificationIds = (job.currentBatchVerificationIds || []).map((id) => id._id || id);
+    if (!verificationIds.length || !['fetched', 'assessing'].includes(job.reviewBatchState)) {
+      throw reviewConflict('Fetch an MCQ batch before starting AI assessment.');
+    }
+    await McqAiVerificationJob.updateOne(
+      { _id: 'global' },
+      { $set: { reviewBatchState: 'assessing' } }
+    );
+
+    const batch = await McqAiVerification.find({
+      _id: { $in: verificationIds },
+      $or: [
+        { status: 'pending' },
+        { status: 'processing', leaseUntil: { $lte: new Date() } },
+      ],
+    }).sort({ sourceCreatedAt: 1, sourceMcqId: 1, _id: 1 }).limit(MAX_AI_BATCH_SIZE).lean();
+
+    if (batch.length) {
+      let cursor = 0;
+      const outcomes = [];
+      const workers = Array.from({ length: Math.min(AI_CONCURRENCY, batch.length) }, async () => {
+        while (cursor < batch.length) {
+          outcomes.push(await processVerification(batch[cursor++]));
+        }
+      });
+      await Promise.all(workers);
+    }
+
+    const remaining = await McqAiVerification.countDocuments({
+      _id: { $in: verificationIds },
+      $or: [
+        { status: 'pending' },
+        { status: 'processing', leaseUntil: { $gt: new Date() } },
+      ],
+    });
+    if (!remaining) {
+      await McqAiVerificationJob.updateOne(
+        { _id: 'global' },
+        { $set: { reviewBatchState: 'ready_for_review' } }
+      );
+    }
+    const processed = await McqAiVerification.countDocuments({
+      _id: { $in: verificationIds },
+      status: { $in: ['checked', 'failed'] },
+    });
+    await McqAiVerificationJob.updateOne(
+      { _id: 'global' },
+      { $set: { currentBatchProcessed: processed } }
+    );
+    return currentBatchPayload(await getOrCreateJob());
+  });
+}
+
+export async function retryCurrentMcqAiVerificationBatch() {
+  return withReviewJobLock(async () => {
+    const job = await getOrCreateJob();
+    const verificationIds = (job.currentBatchVerificationIds || []).map((id) => id._id || id);
+    if (!verificationIds.length) throw reviewConflict('There is no current MCQ batch to retry.');
+    await McqAiVerification.updateMany(
+      { _id: { $in: verificationIds }, status: 'failed' },
+      { $set: { status: 'pending', lastError: '', leaseUntil: null } }
+    );
+    await McqAiVerificationReference.updateMany(
+      { verification: { $in: verificationIds }, status: 'failed' },
+      { $set: { status: 'pending' } }
+    );
+    await McqAiVerificationJob.updateOne(
+      { _id: 'global' },
+      { $set: { reviewBatchState: 'assessing' } }
+    );
+    return currentBatchPayload(await getOrCreateJob());
+  });
+}
+
+export async function markMcqAiVerificationReviewed(verificationId) {
+  return withReviewJobLock(async () => {
+    const job = await getOrCreateJob();
+    const verificationIds = (job.currentBatchVerificationIds || []).map((id) => id._id || id);
+    if (job.reviewBatchState !== 'ready_for_review') {
+      throw reviewConflict('Finish AI assessment for the current batch before reviewing it.');
+    }
+    if (!verificationIds.some((id) => String(id) === String(verificationId))) {
+      throw reviewConflict('This MCQ is not part of the current review batch.');
+    }
+    const verification = await McqAiVerification.findById(verificationId).select('status reviewedAt').lean();
+    if (!verification || verification.status !== 'checked') {
+      throw reviewConflict('Complete the AI assessment before marking this MCQ reviewed.');
+    }
+    await McqAiVerification.updateOne(
+      { _id: verificationId, reviewedAt: null },
+      { $set: { reviewedAt: new Date() } }
+    );
+    const remaining = await McqAiVerification.countDocuments({
+      _id: { $in: verificationIds },
+      reviewedAt: null,
+    });
+    await McqAiVerificationJob.updateOne(
+      { _id: 'global' },
+      { $set: { reviewBatchState: remaining ? 'ready_for_review' : 'complete' } }
+    );
+    return currentBatchPayload(await getOrCreateJob());
+  });
+}
+
 export async function startMcqAiVerification() {
   let job = await getOrCreateJob();
   if (job.status === 'running') return getMcqAiVerificationSummary();
@@ -653,11 +976,13 @@ export async function getMcqAiVerificationSummary() {
   const [
     mcqCount,
     proffMcqCount,
+    reviewedMcqCount,
     verificationStats,
     referenceStats,
   ] = await Promise.all([
     Mcq.countDocuments(notDeleted),
     ProffMcq.countDocuments(notDeleted),
+    McqAiVerification.countDocuments({ reviewedAt: { $ne: null } }),
     McqAiVerification.aggregate([
       { $group: { _id: { status: '$status', category: '$category' }, count: { $sum: 1 } } },
     ]),
@@ -704,6 +1029,7 @@ export async function getMcqAiVerificationSummary() {
     uniqueMcqsEligible: discoveryComplete ? uniqueCount : null,
     uniqueDiscovered: uniqueCount,
     uniqueChecked,
+    reviewedMcqs: reviewedMcqCount,
     uniqueRemaining: discoveryComplete ? uniqueRemaining : null,
     uniqueFailed,
     uniquePending,
@@ -714,6 +1040,25 @@ export async function getMcqAiVerificationSummary() {
     duplicateMcqs: duplicateRecords,
     progressPercent,
   };
+}
+
+function populateMcqReferenceLocations(query) {
+  const subjectLocation = {
+    path: 'subject',
+    select: 'name module',
+    populate: {
+      path: 'module',
+      select: 'name year',
+      populate: { path: 'year', select: 'name' },
+    },
+  };
+  return query
+    .populate({
+      path: 'topic',
+      select: 'name subject',
+      populate: subjectLocation,
+    })
+    .populate(subjectLocation);
 }
 
 export async function listMcqAiVerificationResults({ status = 'all', page = 1, limit = 20, search = '' } = {}) {
@@ -742,10 +1087,7 @@ export async function listMcqAiVerificationResults({ status = 'all', page = 1, l
   }
 
   const [results, total] = await Promise.all([
-    McqAiVerificationReference.find(filter)
-      .populate('verification')
-      .populate('topic', 'name')
-      .populate('subject', 'name')
+    populateMcqReferenceLocations(McqAiVerificationReference.find(filter).populate('verification'))
       .sort({ createdAt: -1, _id: 1 })
       .skip((safePage - 1) * safeLimit)
       .limit(safeLimit)
@@ -764,9 +1106,7 @@ export async function listMcqAiVerificationResults({ status = 'all', page = 1, l
 }
 
 export async function getMcqAiVerificationDetail(referenceId) {
-  return McqAiVerificationReference.findById(referenceId)
-    .populate('verification')
-    .populate('topic', 'name')
-    .populate('subject', 'name')
-    .lean();
+  return populateMcqReferenceLocations(
+    McqAiVerificationReference.findById(referenceId).populate('verification')
+  ).lean();
 }

@@ -25,6 +25,7 @@ const mcqAiVerificationSchema = new mongoose.Schema(
     suggestedAnswer: { type: String, default: '' },
     suggestedImprovements: { type: [String], default: [] },
     verifiedAt: { type: Date, default: null },
+    reviewedAt: { type: Date, default: null },
     attempts: { type: Number, default: 0 },
     lastError: { type: String, default: '' },
     leaseUntil: { type: Date, default: null },
@@ -36,6 +37,7 @@ const mcqAiVerificationSchema = new mongoose.Schema(
 
 mcqAiVerificationSchema.index({ status: 1, sourceCreatedAt: 1, _id: 1 });
 mcqAiVerificationSchema.index({ category: 1, verifiedAt: -1 });
+mcqAiVerificationSchema.index({ reviewedAt: 1, sourceCreatedAt: 1, sourceMcqId: 1 });
 mcqAiVerificationSchema.index({ duplicateCount: 1 });
 
 export const McqAiVerification = mongoose.model('McqAiVerification', mcqAiVerificationSchema);

@@ -1,13 +1,61 @@
 import mongoose from 'mongoose';
 import {
+  assessCurrentMcqAiVerificationBatch,
+  fetchNextMcqAiVerificationBatch,
+  getCurrentMcqAiVerificationBatch,
   getMcqAiVerificationDetail,
   getMcqAiVerificationSummary,
   listMcqAiVerificationResults,
+  markMcqAiVerificationReviewed,
   pauseMcqAiVerification,
+  retryCurrentMcqAiVerificationBatch,
   retryFailedMcqVerifications,
   runNextMcqAiVerificationBatch,
   startMcqAiVerification,
 } from '../services/mcqAiVerificationService.js';
+
+export async function getCurrentBatch(_req, res, next) {
+  try {
+    res.json(await getCurrentMcqAiVerificationBatch());
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function fetchNextBatch(_req, res, next) {
+  try {
+    res.json(await fetchNextMcqAiVerificationBatch());
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function assessCurrentBatch(_req, res, next) {
+  try {
+    res.json(await assessCurrentMcqAiVerificationBatch());
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function retryCurrentBatch(_req, res, next) {
+  try {
+    res.json(await retryCurrentMcqAiVerificationBatch());
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function markReviewed(req, res, next) {
+  try {
+    if (!mongoose.isValidObjectId(req.params.verificationId)) {
+      return res.status(400).json({ message: 'Invalid MCQ verification ID' });
+    }
+    res.json(await markMcqAiVerificationReviewed(req.params.verificationId));
+  } catch (error) {
+    next(error);
+  }
+}
 
 export async function getSummary(_req, res, next) {
   try {
